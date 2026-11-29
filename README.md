@@ -14,7 +14,9 @@ Open problems, the first one first; how to reproduce each and what counts as fix
 (also the **Hunters**, whose fixes were merged, and how pull requests are handled). How to send a fix: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - **#11 Stutter at the island after the boat** (the first bounty now)
+- **#13 Stutter in gunfights**
 - **#2 Wrong skin texture for a whole scene**
+- **#12 White water around the moving player; a black square around objects in the water**
 - **#1 One-frame black skin**
 - **#3 Textures shown stale or late**
 - **#5 Flat bright-green vehicles**

@@ -84,6 +84,8 @@ are in [docs/findings-5060ti.md](findings-5060ti.md) and in each switch's commit
 | `VICTORY_LOOKUP_UNLOCKED=1` | off (launcher) | first heap pass 1973 -> 815 ms (bench), 1414 -> 1187 (late save); the worst world-load freeze halves | title buffer copies made outside the buffer lock, marked under it |
 | `VICTORY_NAN_GUARD=1` | off (launcher) | the black sun gone; ~0 ms | NaN and infinities guarded in float colour exports and typed stores (from codec-d's release 30e54b4); part of the shader cache's key |
 | `VICTORY_KBM=1` (`VICTORY_MOUSE_SENSITIVITY`, 1.0) | off (launcher: off since 2026-11-27) | - | keyboard and mouse as a pad, added to any connected pad (from codec-d's release 30e54b4) |
+| `VICTORY_MOUSE_EXACT=1` | off | being tried in play (2026-11-29) | with `VICTORY_KBM=1`: each frame turns the view by exactly the mouse motion made since the frame before, over the time it was made in, instead of the mean over a window that follows the frame time (which after a long frame counted the same motion again for several frames, and during one dropped most of it); motion past full stick deflection is carried into the next frames |
+| `VICTORY_BAKE_ONCE_A_FRAME=1` | off | being tried in gunfights (2026-11-29) | of the title's decoration bakes in one frame, only the first settles the GPU and runs the texture pass; later ones flush only their own waiting stand-ins (bounty #13). A later bake of a frame may sample a stand-in for a texture that landed after the frame's first bake |
 | `VICTORY_LINE_EARLY=1` | off (launcher) | none alone | a submission joins the line at the end of its preparation |
 | `VICTORY_SPLIT_LOCK=1` | off (launcher) | none alone | the submission lock in two (preparation / send) |
 | `VICTORY_SENDER=1` | off (launcher) | -1.15 ms (needs the two above) | a thread of ours sends while the next submission is prepared |
@@ -167,4 +169,6 @@ fan-outs and their straggler), the lock-waits line (the write journal's and the
 guards' holders), `VICTORY_REFRESH_HIST=1` (where in a big copy the refreshed pages
 lie), the card-copies split on the preparing line, the submitting thread's idle split
 and the heaps' records split, the pipelines left out on purpose named as such, and
-`VICTORY_AB` for `VICTORY_WIDE_SPIN`. Release builds are unchanged by them.
+`VICTORY_AB` for `VICTORY_WIDE_SPIN`, and a line for every decoration bake (the stand-ins
+it left and why, the textures it uploaded from title memory just then, what its texture
+pass did; bounty #2). Release builds are unchanged by them.
