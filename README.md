@@ -84,6 +84,8 @@ gains were measured separately and do not simply add up):
 | `VICTORY_SHARED_ALLOCATORS=1` | one pool of ~50 command allocators for the host lists instead of one per list (3,500-4,000 kept at their high-water mark) | private memory -1.4 to -1.9 GB steady and peak; a 620-s soak clean | `=0` |
 | `VICTORY_COMPARE_CUT=1`, `VICTORY_PIPELINE_CATCH=1`, `VICTORY_PAGE_NUMBERS_REUSE=1` | insurance: a 32 MB+ CPU compare scans its first thread's share; a panicking pipeline build is refused instead of stalling its draws every frame; physical page numbers are reused before they pass the title's 21 bits (~124 GiB of allocations in one run) | none measured (none acted in the check boots) | `=0` each |
 | `VICTORY_PLACED_LANDED=1` | a submission refused for a copy at its place waits only for the flights that declare that copy's own source and destination, then its other fills go to the card | the submit thread's landing waits in town 3.7-4.9 -> 0.2-0.4 ms a frame; no byte changes (probe: 0 differences in 2,451 fills); flicker check and a 620-s soak clean | `=0` |
+| `VICTORY_STAGE_HELD=1`, `VICTORY_HELD_LEVELS_TILED=1` | textures: one made level by level is staged from the largest level the title holds, not its whole chain with zeros; a placed texture not made level by level is kept and uploaded from the first level its views show (a replaced copy is kept until the views that showed it have moved) | late save at 150 s: private memory -6 GB, card -5 GB; intro bench hitches 130 -> 63 and 189 -> 92 (two pairs); a 600-s walk soak clean; over a long session the card still fills up to its keep line | `=0` each |
+| `VICTORY_RTV_RING=65536` | the rings of render target and depth views that every recording thread takes from hold 65536 slots, not 1024 | at 1024 they went round every ~0.2 s in town, so a thread held up that long bound a view written again (the likely cause of a rare driver crash under OMSetRenderTargets); no cost measured | `=1024` |
 | `VICTORY_KBM=0` | keyboard and mouse as a pad of their own (step 7): **off** in the launcher since 2026-11-27 (it may add input lag; `=1` turns it on) | - | `=0` |
 | `VICTORY_PIPELINE_BOOK=1` | every pipeline the title makes is written down, for `warm --used` (step 6) | - | `=0` |
 
@@ -257,8 +259,8 @@ Fixes for these are wanted: see [BOUNTIES.md](BOUNTIES.md), and
 - **The first session on a new cache** stutters, and objects drop in for a frame while
   their pipelines are made (quick start, step 5); a cold shader cache (no step 4) is
   black or very slow for minutes.
-- **A rare black flicker on skin**, one frame, a few times a minute: a texture slot
-  shown on its stand-in while a new texture's upload runs ([BOUNTIES.md](BOUNTIES.md) #1;
+- **A rare one-frame flicker**: black on skin a few times a minute, or grey on other materials (the cell's
+  dirty window glass, a phone): a texture slot shown on its stand-in while a new texture's upload runs ([BOUNTIES.md](BOUNTIES.md) #1;
   `VICTORY_E5_TARGETS` was a candidate and is not the cause).
 - **A character's face or hair can show another texture** (coloured noise, or a flat
   colour) for a whole scene: the case seen in the intro cutscene is fixed by
@@ -266,7 +268,9 @@ Fixes for these are wanted: see [BOUNTIES.md](BOUNTIES.md), and
 - **A 1-2 s stall at every world start and save load** (known cause, see the quick start).
 - **Flat bright-green vehicles** (two wave64 compute shaders without a wave32 form; their draws are dropped).
 - **Grey or cyan rectangles flickering on water near the shore**: the open-water rectangles are fixed (`VICTORY_WAVE_SKIPS_OFF=f5d10cde`, launcher); what is left sits in 16x16-pixel tiles (of the 1280x720 internal picture) at the islands' waterline, where rock lies under the water surface. Not fixed; see [BOUNTIES.md](BOUNTIES.md).
-- **Memory:** 26-27 GB private, peaks under 29.5 GB; tight on a 32 GB PC without a paging file.
+- **Memory:** about 21-22 GB private in the first minutes of a late save (2026-11-29), growing to about 28 GB over a long
+  session as the card fills up to its keep line (the card's memory is mirrored in the process's commit); tight on a
+  32 GB PC without a paging file.
 - Banding indoors (render precision).
 - Some textures change after their upload unnoticed and are shown stale for a while
   (the flicker that remains).
@@ -359,7 +363,7 @@ unless `VICTORY_LOG` or `RUST_LOG` is set.
 
 ## All switches added here
 
-The code reads 450 `VICTORY_*` variables: 342 come with codec-d's base and 108 were
+The code reads 463 `VICTORY_*` variables: 342 come with codec-d's base and 121 were
 added in this line; the launcher sets 63 of them. The table below covers the ones added
 here (a row's parenthesis names the switches that only tune it), and the few of
 codec-d's whose launcher value this line changed.
@@ -412,11 +416,19 @@ are in [docs/findings-5060ti.md](docs/findings-5060ti.md) and in each switch's c
 | `VICTORY_PIPELINE=1` | off | null (the lane waits for the longer sender instead) | the card-steps list of a submission finished on the sender thread |
 | `VICTORY_FLUSH_TEXTURES_TOGETHER=1` | off | null in a town walk (fan-outs 29 -> 24 a frame, the wall unchanged) | a flush's texture refreshes in the same fan-out as its copies' |
 | `VICTORY_PLACED_LANDED=1` | launcher (2026-11-28) | landing waits after refusals 3.7-4.9 -> 0.2-0.4 ms a frame in town; lane -1.4..-2.5 ms | the copy-only wait and a second plan; the copy's destination fills stay on the CPU with the title-memory write the two crashed fixes skipped |
+| `VICTORY_STAGE_HELD=1` | launcher (2026-11-28) | two late-save pairs: private peak 29.4 -> 28.0 GB, 64 MB staging blocks made 318/289 -> 128/140; bench 75 hitches / 8.6 s against 89-99 / 10.4-13.0 | a texture made level by level is staged from the largest level the title holds (with the console's first block and the card's packed tail), not its whole chain with zeros; `=0` only counts (diagnostics line) |
+| `VICTORY_HELD_LEVELS_TILED=1` (`VICTORY_HELD_SLOTS_FOLLOW=0`: a replaced copy let go a second after, as at first) | launcher (2026-11-29) | late save at 150 s: private median 27.6 -> 21.4 GB, card 12.5 -> 7.5 GB; intro bench hitches 130 -> 63, 189 -> 92 (two pairs); a 600-s walk soak clean | beside levels on demand, a placed texture not made level by level is kept and uploaded from the first level its views show; copies make both sides whole first; a replaced copy is kept until the slots that showed it have moved (without that, a face drew another texture's bytes) |
+| `VICTORY_RTV_RING=65536` | launcher (2026-11-29) | in town the rings went round every ~0.2 s at 1024, every 14-17 s at 65536; no cost measured | the slots of the host's rings of render target and depth views (1024 in the code), shared by every recording thread: a thread held up for a turn of the ring binds a view written again |
+| `VICTORY_POOL_COMPACT=1` (`VICTORY_POOL_COMPACT_IDLE_MS`) | off: worse | texture blocks 139 -> 161, card +1.6 GB | sparse texture-pool blocks drained by letting their idle copies go; the copies came back in new blocks |
+| `VICTORY_ROOM_REAL_GUARD=1` | off | never engaged at the 3,072 MB reserve; at 1,536 it refused copies that would only fill holes | the texture queue's room rule also says no within a block of 95 % of the card's budget by the system's own count |
+| `VICTORY_STAGING_MOST=<n>` | off: worse for hitches | bench hitch time 13.0 -> 16.8 s | at most n staging blocks |
+| `VICTORY_CARD_BALLAST_MB=<n>` | test tool | - | n MB of the card taken and held for the run, to run as on a smaller card |
+| `VICTORY_POOL_CENSUS=1`, `VICTORY_MADE_BY=1`, `VICTORY_STAGING_REFS=1` | off (diagnostics) | - | every 10 s, what holds the texture pool's blocks; our upload, scratch and shared buffers by the line that asked for them; references held to staging blocks let go |
 | `VICTORY_TABLE_TEMPLATE=1` | off | null in a town walk (1.5 % of tables templated: repeats are already de-duplicated within a recording) | a descriptor table's non-constant entries copied from a template in one call |
 | `VICTORY_TARGETS_RESERVE_SETTLE=1` (`_MS`) | off | safe in a 20-min walk (GPU time flat), no gain where the card does not fill | the render-target reserve settles to what targets hold + 256 MiB after 20 s without growth (idea from the foxhound fork's 21b040d, written anew) |
 | `VICTORY_PLACED_PROBE=1\|2`, `VICTORY_FILL_CENSUS=1`, `VICTORY_SPAN_CENSUS=1` | off (diagnostics builds) | - | the censuses that decided the 2026-11-28 work: which bytes a refused fill reads, how many fills repeat unchanged (5-9 %), how many flush items are knowable unchanged |
 | `VICTORY_FLUSH_KNOWN=1` | off: null and not safe as written | a third of the flush's items dropped, the wall unchanged; 0.1-0.3 dropped items a frame would have copied bytes | a flush item whose range was refreshed earlier in the frame with no page written since is left out of the fan-out; kept as a record |
-| `VICTORY_FLASH_TRIGGER=1` (`_D`, `_TILES`, `_MOST`, `_FOLDER`) | off (diagnostics builds) | catches one-frame flicker without a key press: it found the black-skin flash ~3 times per 10-min walk | a thumbnail of each presented frame compared with its neighbours; a flash is logged with a before/flash/after picture and, with the frame recorder armed (`VICTORY_RECORD`, up to `VICTORY_RECORD_MOST` captures a run), recorded |
+| `VICTORY_FLASH_TRIGGER=1` (`_D`, `_TILES`, `_MOST`, `_FOLDER`, `_AA`: how close the frame after a flash must come back, default 3) | off (diagnostics builds) | catches one-frame flicker without a key press: it found the black-skin flash ~3 times per 10-min walk | a thumbnail of each presented frame compared with its neighbours; a flash is logged with a before/flash/after picture and, with the frame recorder armed (`VICTORY_RECORD`, up to `VICTORY_RECORD_MOST` captures a run), recorded |
 | `VICTORY_FLASH_SLOTS=1` | off (diagnostics builds) | names what moved at a flash | keeps the texture slots that went to a stand-in and the bake draws by frame; the flash trigger prints those of the frames around each flash (what ruled out the stand-ins and the bake for Bounty #1) |
 | `VICTORY_PIX_CAPTURE=1` (`VICTORY_PIX_DLL`, `_DIR`, `_MOST`) | off (diagnostics builds) | a full PIX capture of the frame after a flash, by itself | loads PIX's GPU capturer at start and asks it for the next frame at a flash; the write freezes the game for seconds (the title's watchdog once ended the run): capture sessions only |
 | `VICTORY_LOG_FILE=<path>`, `VICTORY_ENV_FILE=<path>` | unset | - | the log to a file as well as standard error; a file of NAME=value lines set into the environment at start (for launchers that take one variable per row, PIX's) |
@@ -438,7 +450,7 @@ are in [docs/findings-5060ti.md](docs/findings-5060ti.md) and in each switch's c
 | `VICTORY_MADE_SPREAD=1` | off | null (first heap pass 1154 vs 1013 ms, late-save pair) | a heap slot's lock picked by its number mixed, not by its number modulo the locks |
 | `VICTORY_CB_INPLACE=1` (`VICTORY_CB_BIAS=1` for views not on a 256-byte boundary; part of the shader cache's key) | off | 85-87 % of constant views read in place; the submitting thread's planning -5 ms in a town walk, the frame unchanged there; pictures equal in a shot pair | a descriptor table's constant view is made over the host copy of title memory itself instead of a snapshot filled into scratch |
 | `VICTORY_CB_COMPARE=<n>` | off (diagnostics builds) | - | n constant views a frame compared: the title's bytes at recording and at submission against the host copy's at the draw (what decided `CB_INPLACE`) |
-| `VICTORY_COPY_POOL=1` | off: not measured yet | the texture pool's allocations measured 310 -> 6 us each; the bench pair is owed | the host copies of title buffers made in batches are cut from 64 MiB placed heaps instead of two committed resources each |
+| `VICTORY_COPY_POOL=1` | off: little gain | the texture pool's allocations measured 310 -> 6 us each; late save (2026-11-29): MakeResident calls 20,287 -> 18,731, private +0.8 GB, card +0.56 GB | the host copies of title buffers made in batches are cut from 64 MiB placed heaps instead of two committed resources each |
 | `VICTORY_SKIP_CASCADES=<n>` | off | card -2.9 ms per 1,000 skipped draws, frame unchanged (the submitting thread sets it); far shadows lost | the draws into the n far rows of the sun's shadow-cascade atlas are left out |
 | `VICTORY_LIBRARY_SAMPLER_ORDER=1` | off: harmful as written | a second run still remade every pipeline with static samplers | the static samplers of earlier runs made first, in one kept order, and the library's names say where a pipeline's samplers sit in it |
 | `VICTORY_EMPTY_RAYS=1` | off (a diagnostic; part of the shader cache's key) | the water rectangles unchanged: rays are not their cause | every ray-tracing node test answers as for an empty structure, so every ray misses |

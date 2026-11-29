@@ -1069,6 +1069,14 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
         let Some(list) = host_list(this) else {
             return;
         };
+        // A copy names the title's levels: with textures kept from the first
+        // level viewed beside levels on demand (`VICTORY_HELD_LEVELS_TILED=1`)
+        // both sides are made whole for it first, as for an alias copy
+        // (`crate::texture::alias`).
+        if crate::resource::held_untiled() {
+            crate::resource::want_level(dst, 0);
+            crate::resource::want_level(src, 0);
+        }
         if let (Some(to), Some(from)) = (
             crate::resource::host_resource(dst),
             crate::resource::host_resource(src),
@@ -1099,6 +1107,10 @@ extern "system" fn copy_resource(this: This, dst: This, src: This) {
             // ahead of this list (`crate::tiles`).
             crate::texture::card_writes(list, dst, to, None);
             crate::texture::host_written(dst);
+            // A side whose copy was replaced above: its slots move to the
+            // new copy once this list has run.
+            crate::texture::follow_grown(list, dst);
+            crate::texture::follow_grown(list, src);
             if same {
                 SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 static ONCE: std::sync::Once = std::sync::Once::new();
@@ -1167,6 +1179,12 @@ extern "system" fn copy_texture_region(
         else {
             return;
         };
+        // As in [`copy_resource`]: both sides whole (a buffer side is left
+        // as it is).
+        if crate::resource::held_untiled() {
+            crate::resource::want_level(dst.resource, 0);
+            crate::resource::want_level(src.resource, 0);
+        }
         let Some(to) = crate::resource::host_resource(dst.resource) else {
             // Texture to buffer: a read back. The list copies the texels
             // into a host buffer of ours; once it has run they go to the
@@ -1302,6 +1320,9 @@ extern "system" fn copy_texture_region(
         // a copy into a level without memory is dropped.
         crate::texture::card_writes(list, dst.resource, to, Some(dst.footprint.offset as u32));
         crate::texture::host_written(dst.resource);
+        // As in [`copy_resource`] (a buffer side has no host copy).
+        crate::texture::follow_grown(list, dst.resource);
+        crate::texture::follow_grown(list, src.resource);
         if same {
             SELF_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return;
@@ -1437,6 +1458,12 @@ extern "system" fn resolve(
     src_sub: u32,
     format: u32,
 ) {
+    // As in [`copy_resource`]: both sides whole.
+    #[cfg(windows)]
+    if crate::resource::held_untiled() {
+        crate::resource::want_level(dst, 0);
+        crate::resource::want_level(src, 0);
+    }
     #[cfg(windows)]
     if let Some(list) = host_list(this)
         && let (Some(to), Some(from)) = (
@@ -1463,6 +1490,9 @@ extern "system" fn resolve(
         ensure_state(list, dst, RESOLVE_DEST);
         ensure_state(list, src, RESOLVE_SOURCE);
         crate::texture::host_written(dst);
+        // As in [`copy_resource`].
+        crate::texture::follow_grown(list, dst);
+        crate::texture::follow_grown(list, src);
         #[cfg(feature = "diagnostics")]
         list.note_op(|| format!("resolve {src:?} to {dst:?} format {format}"));
         // SAFETY: an open list and live textures; the region is inside both.

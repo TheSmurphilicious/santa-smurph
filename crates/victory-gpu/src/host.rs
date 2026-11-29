@@ -36,6 +36,30 @@ pub(crate) fn texture_state(state: u32) -> u32 {
 /// ring of host descriptors is enough.
 const RTV_RING: u32 = 1024;
 
+/// The slots of the host's rings of render target and depth views:
+/// `VICTORY_RTV_RING=<n>` (default and least [`RTV_RING`], as before; at most
+/// 1 << 20). Every recording thread takes its views from them, and the driver
+/// reads a view when the command that binds it is recorded: a thread held up
+/// between taking a view and recording it for as long as the others take to
+/// go round the ring binds a slot they wrote again, whole (another list's
+/// target) or half written (boot 232121: 0xc0000005 in nvwgf2umx.dll under
+/// OMSetRenderTargets, read 0x0, two recording threads at once). A larger
+/// ring goes round less often. Read once, when the rings are made.
+fn rtv_ring() -> u32 {
+    static RING: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *RING.get_or_init(|| {
+        std::env::var("VICTORY_RTV_RING")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .map_or(RTV_RING, |n| n.clamp(RTV_RING, 1 << 20))
+    })
+}
+
+/// Diagnostics: render target and depth views made since the start
+/// ([`Host::rtv`], [`Host::dsv`]), and the counts at the last report.
+#[cfg(feature = "diagnostics")]
+static RING_VIEWS: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
 pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     queue: ID3D12CommandQueue,
@@ -1131,14 +1155,14 @@ fn create() -> windows::core::Result<Host> {
         let rtvs: ID3D12DescriptorHeap =
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
-                NumDescriptors: RTV_RING,
+                NumDescriptors: rtv_ring(),
                 ..Default::default()
             })?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let dsvs: ID3D12DescriptorHeap =
             device.CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
                 Type: D3D12_DESCRIPTOR_HEAP_TYPE_DSV,
-                NumDescriptors: RTV_RING,
+                NumDescriptors: rtv_ring(),
                 ..Default::default()
             })?;
         let dsv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
@@ -8004,7 +8028,9 @@ impl Host {
         resource: Option<&ID3D12Resource>,
         desc: Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
     ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
-        let slot = self.next_rtv.fetch_add(1, Ordering::Relaxed) % RTV_RING;
+        let slot = self.next_rtv.fetch_add(1, Ordering::Relaxed) % rtv_ring();
+        #[cfg(feature = "diagnostics")]
+        RING_VIEWS[0].fetch_add(1, Ordering::Relaxed);
         // SAFETY: a slot of our heap and a live resource, or none with a
         // description (a typed null view).
         unsafe {
@@ -8022,7 +8048,9 @@ impl Host {
         resource: &ID3D12Resource,
         desc: Option<&D3D12_DEPTH_STENCIL_VIEW_DESC>,
     ) -> D3D12_CPU_DESCRIPTOR_HANDLE {
-        let slot = self.next_dsv.fetch_add(1, Ordering::Relaxed) % RTV_RING;
+        let slot = self.next_dsv.fetch_add(1, Ordering::Relaxed) % rtv_ring();
+        #[cfg(feature = "diagnostics")]
+        RING_VIEWS[1].fetch_add(1, Ordering::Relaxed);
         // SAFETY: a slot of our heap and a live resource.
         unsafe {
             let mut handle = self.dsvs.GetCPUDescriptorHandleForHeapStart();
@@ -11198,6 +11226,7 @@ impl Host {
         }
     }
 
+    #[track_caller]
     pub(crate) fn upload_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
@@ -11254,6 +11283,7 @@ impl Host {
             && let Some(b) = &buffer
         {
             crate::book::made(b, || "an upload buffer".into());
+            crate::madeby::made("upload", std::panic::Location::caller(), b, size, data);
         }
         match made {
             Ok(()) => Some((buffer?, data.cast())),
@@ -11471,11 +11501,30 @@ impl Meter {
         #[cfg(feature = "diagnostics")]
         let drops = crate::pipeline::take_drops();
         if self.logged.elapsed() >= std::time::Duration::from_secs(5) {
+            #[cfg(feature = "diagnostics")]
+            let since_ms = self.logged.elapsed().as_millis().max(1) as u64;
             self.logged = std::time::Instant::now();
             tracing::info!(
                 "placed texture views: {} writes of another view of the texture a slot showed (it kept the old view until the new was made)",
                 crate::descriptor::host::KEPT_VIEWS.load(Ordering::Relaxed)
             );
+            // How fast the rings of render target and depth views go round
+            // (`rtv_ring`): a thread held up between taking a view and
+            // recording it for that long binds a slot written again.
+            #[cfg(feature = "diagnostics")]
+            {
+                let [rtvs, dsvs] = [0, 1].map(|i| RING_VIEWS[i].load(Ordering::Relaxed));
+                let new_rtvs = rtvs - RING_VIEWS[2].swap(rtvs, Ordering::Relaxed);
+                let new_dsvs = dsvs - RING_VIEWS[3].swap(dsvs, Ordering::Relaxed);
+                let round = |made: u64| u64::from(rtv_ring()) * since_ms / made.max(1);
+                tracing::info!(
+                    "RTV-RING (VICTORY_RTV_RING={} slots): {new_rtvs} render target and {new_dsvs} depth views made in the last \
+                     {since_ms} ms ({rtvs} and {dsvs} since the start): the rings go round every {} and {} ms at that pace",
+                    rtv_ring(),
+                    round(new_rtvs),
+                    round(new_dsvs)
+                );
+            }
             crate::tiles::status();
             {
                 let [queued, due, away, partly, oldest] =
@@ -11500,7 +11549,7 @@ impl Meter {
                     crate::descriptor::host::STALE[4].load(Ordering::Relaxed)
                 );
             }
-            if crate::resource::held_only() {
+            if crate::resource::held_views() {
                 let [copies, bytes, grown, whole] = [0, 1, 2, 3].map(|i| crate::resource::HELD[i].load(Ordering::Relaxed));
                 let [flipped, missed] = [0, 1].map(|i| crate::descriptor::host::FLIPPED[i].load(Ordering::Relaxed));
                 tracing::info!(
@@ -11519,6 +11568,16 @@ impl Meter {
                         / crate::resource::SWEPT_US[0].load(Ordering::Relaxed).max(1) as f64,
                     crate::resource::SWEPT_US[2].load(Ordering::Relaxed) as f64 / 1e3
                 );
+                if crate::resource::held_untiled() {
+                    let [after, before, waiting, followed] =
+                        [0, 1, 2, 3].map(|i| crate::resource::REPLACED_GONE[i].load(Ordering::Relaxed));
+                    tracing::info!(
+                        "REPLACED-COPIES (VICTORY_HELD_SLOTS_FOLLOW=0: let go a second after, as before; now {}): since the start \
+                         {after} let go after their slots were told to move, {before} let go before that (their slots may read \
+                         another texture's memory), {waiting} waiting now; {followed} copies or resolves moved a replaced side's slots",
+                        if crate::resource::slots_follow() { "kept until the slots move" } else { "off" }
+                    );
+                }
             }
             {
                 let mode = crate::watch::page_writes();
@@ -12018,6 +12077,7 @@ impl Host {
             copy.close();
             tracing::info!(width, height, format = format.0, "presenting to a window");
             self.log_video_memory("right after the swap chain is made");
+            take_ballast(&self.device);
             Ok(Presenter {
                 swap_chain,
                 width,
@@ -12081,6 +12141,64 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
         .iter()
         .filter(|&&(flag, deny, _)| (flags & flag != 0) == deny)
         .fold(state, |s, &(_, _, bits)| s & !bits)
+}
+
+/// `VICTORY_CARD_BALLAST_MB=<n>` (unset or 0: nothing is taken, as before):
+/// `n` MB of the card's own memory taken when the swap chain is made and held
+/// unused for the run, so that the layer runs as on a card that much smaller
+/// (VRAMplan 1b: ~3,600 for a 12 GB card, ~7,400 for an 8 GB one on a 16 GB
+/// card). Heaps of the card's kind of at most 1 GiB each, resident from their
+/// making, at the highest residency priority, so that the system moves other
+/// memory to the PC first when the budget is passed, as it would on a smaller
+/// card. The driver mirrors card memory into the process's commit (e9f7bf2):
+/// a boot with a ballast reads its private memory less the ballast. A test
+/// tool, never a launcher default.
+fn take_ballast(device: &ID3D12Device) {
+    static HELD: Mutex<Vec<ID3D12Heap>> = Mutex::new(Vec::new());
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let mb = std::env::var("VICTORY_CARD_BALLAST_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    if mb == 0 {
+        return;
+    }
+    ONCE.call_once(|| {
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        let mut left = mb << 20;
+        while left > 0 {
+            let size = left.min(1 << 30);
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: size,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Alignment: 0,
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: plain creation.
+            match unsafe { device.CreateHeap(&desc, &mut heap) } {
+                Ok(()) if heap.is_some() => {
+                    held.extend(heap);
+                    left -= size;
+                }
+                result => {
+                    tracing::warn!(?result, left_mb = left >> 20, "card ballast: a heap was refused; the rest is not taken");
+                    break;
+                }
+            }
+        }
+        let pageable: Vec<Option<ID3D12Pageable>> = held.iter().map(|h| h.cast::<ID3D12Pageable>().ok()).collect();
+        let priorities = vec![D3D12_RESIDENCY_PRIORITY_MAXIMUM; pageable.len()];
+        let priority = device.cast::<ID3D12Device1>().and_then(|d| {
+            // SAFETY: `pageable.len()` live heaps of the device and as many
+            // priorities.
+            unsafe { d.SetResidencyPriority(pageable.len() as u32, pageable.as_ptr(), priorities.as_ptr()) }
+        });
+        tracing::info!(
+            "card ballast (VICTORY_CARD_BALLAST_MB={mb}): {} MB in {} heaps held unused for the run, the layer runs as on a card \
+             that much smaller; residency priority maximum: {}",
+            (mb << 20).saturating_sub(left) >> 20,
+            held.len(),
+            if priority.is_ok() { "set" } else { "refused" }
+        );
+    });
 }
 
 impl Host {
@@ -12172,6 +12290,7 @@ impl Host {
     /// cannot be: lists' scratch chunks for `card_steps::scratch_card`.
     /// Starts in the common state (buffers move out of it implicitly). Counted
     /// with the upload buffers made.
+    #[track_caller]
     pub(crate) fn card_scratch_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[0].fetch_add(1, Ordering::Relaxed);
         MADE[1].fetch_add(size, Ordering::Relaxed);
@@ -12221,6 +12340,7 @@ impl Host {
             && let Some(b) = &buffer
         {
             crate::book::made(b, || "a scratch buffer the card writes".into());
+            crate::madeby::made("card-scratch", std::panic::Location::caller(), b, size, data);
         }
         match made {
             Ok(()) => Some((buffer?, data.cast())),
@@ -12236,6 +12356,7 @@ impl Host {
     /// it is fast too) and shaders read and write: for host copies of title
     /// memory that shaders write, which upload memory cannot be. Starts in
     /// the common state (buffers move out of it implicitly).
+    #[track_caller]
     pub(crate) fn shared_buffer(&self, size: u64) -> Option<(ID3D12Resource, *mut u8)> {
         self.shared_buffer_as(size, true)
     }
@@ -12243,6 +12364,7 @@ impl Host {
     /// [`Self::shared_buffer`]; not `ready`: only made ([`not_resident`]),
     /// with a null pointer. The caller makes it resident and waits for it
     /// ([`resident_all`], many at once), then maps it.
+    #[track_caller]
     pub(crate) fn shared_buffer_as(&self, size: u64, ready: bool) -> Option<(ID3D12Resource, *mut u8)> {
         MADE[2].fetch_add(1, Ordering::Relaxed);
         MADE[3].fetch_add(size, Ordering::Relaxed);
@@ -12294,6 +12416,7 @@ impl Host {
             && let Some(b) = &buffer
         {
             crate::book::made(b, || "a shared buffer".into());
+            crate::madeby::made("shared", std::panic::Location::caller(), b, size, data);
         }
         match made {
             Ok(()) => Some((buffer?, data.cast())),

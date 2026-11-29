@@ -1412,6 +1412,40 @@ pub(crate) fn held_only() -> bool {
     })
 }
 
+/// [`held_only`] beside levels on demand (`crate::tiles`), which turn it off
+/// for every texture: with `VICTORY_HELD_LEVELS_TILED=1` (unset: off, as
+/// before) a placed texture whose host copy is not made level by level is
+/// read, kept and uploaded from the first level its views show again; one
+/// made level by level keeps its whole chain (its levels get memory as the
+/// title holds them). Views of either say what is read for a slot
+/// ([`placed_bytes_from`]). Without it each such texture was sent again whole
+/// whenever a level of it was mapped in: bench 212429 uploaded textures
+/// picked by index 158,726 times, 69 GB, in two minutes, and the hitch ms
+/// followed those MB (notes/hitch-classes-2026-11-28.md).
+#[cfg(windows)]
+pub(crate) fn held_untiled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = crate::switch::on("VICTORY_HELD_LEVELS_TILED")
+            && std::env::var_os("VICTORY_HELD_LEVELS").is_none_or(|v| v != "0")
+            && crate::tiles::wanted();
+        if on {
+            tracing::info!(
+                "textures not made level by level are kept from the first level viewed (VICTORY_HELD_LEVELS_TILED=1)"
+            );
+        }
+        on
+    })
+}
+
+/// Whether the first level a view shows says what of a placed texture is
+/// read and kept: [`held_only`], or [`held_untiled`] (for the textures whose
+/// host copy is not made level by level).
+#[cfg(windows)]
+pub(crate) fn held_views() -> bool {
+    held_only() || held_untiled()
+}
+
 /// The first level a placed texture's view shows: of views of one 2D
 /// texture (the others show whole textures). After victory-amd 4436f8f1.
 pub(crate) fn first_mip(view: &[u32]) -> u32 {
@@ -1469,7 +1503,7 @@ fn base_level(desc: &ResourceDesc, first: u32) -> u32 {
 /// [`placed_bytes`]. Remembered: asked for every slot that is looked at.
 #[cfg(windows)]
 pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
-    if first == 0 || !held_only() {
+    if first == 0 || !held_views() {
         return placed_bytes(desc);
     }
     type Known = std::collections::HashMap<([u32; 14], u32), Option<u64>>;
@@ -1492,9 +1526,88 @@ pub(crate) fn placed_bytes_from(desc: &[u32; 14], first: u32) -> Option<u64> {
 
 /// Host copies replaced by ones with more levels, for as long as a thread
 /// that asked for one may still be about to record its use
-/// ([`host_resource`]): when, and the copy.
+/// ([`host_resource`]), and with [`slots_follow`] for as long as slots may
+/// still show them ([`let_go_idle`]).
 #[cfg(windows)]
-static REPLACED: std::sync::Mutex<Vec<(u64, Made)>> = std::sync::Mutex::new(Vec::new());
+static REPLACED: std::sync::Mutex<Vec<Replaced>> = std::sync::Mutex::new(Vec::new());
+
+/// A host copy [`want_level`] replaced ([`REPLACED`]).
+#[cfg(windows)]
+struct Replaced {
+    /// When it was replaced; with [`slots_follow`], from when its texture's
+    /// slots were told to move to the new copy (`moved`).
+    at: u64,
+    /// The title texture (its address, as in [`TEXTURES`]).
+    resource: usize,
+    /// The new copy's slots were told to move to it (its upload from its
+    /// first level, or a copy into it, ran: `grown` is clear again).
+    moved: bool,
+    made: Made,
+}
+
+/// With [`held_untiled`]: a host copy [`want_level`] replaced is let go only
+/// once the slots that show it were told to move to the new one, and
+/// [`REPLACED_MOVED_MS`] after that ([`REPLACED_MOST_MS`] at most; unset: on;
+/// `VICTORY_HELD_SLOTS_FOLLOW=0`: a second after it was replaced, as with
+/// [`held_only`]); the new copy's first upload is of all its levels, which
+/// tells them (`crate::texture::upload_from`); a copy or resolve whose side
+/// was replaced tells that side's slots once its list has run
+/// (`crate::texture::follow_grown`); and a new copy let go before it told
+/// them hands that on to the next. Before, the slots that showed a
+/// replaced copy went on showing it after it was let go, and its memory was
+/// another texture's: boot 230209 drew the waitress's face with other bytes
+/// (her decoration atlas, which only the title's bake copies write: a copy
+/// destination is host-written, so no upload ever moved its slots).
+#[cfg(windows)]
+pub(crate) fn slots_follow() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        held_untiled() && std::env::var_os("VICTORY_HELD_SLOTS_FOLLOW").is_none_or(|v| v != "0")
+    })
+}
+
+/// With [`held_untiled`], since the start: replaced host copies let go after
+/// their texture's slots were told to move; let go before that (slots may
+/// still show them: what they read is the next texture's once the memory
+/// is given again); and waiting now. Then copies and resolves that moved a
+/// replaced side's slots (`crate::texture::follow_grown`).
+#[cfg(windows)]
+pub(crate) static REPLACED_GONE: [std::sync::atomic::AtomicU64; 4] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+/// With [`slots_follow`]: the most a replaced copy waits for its slots to
+/// move before it is let go all the same (counted in [`REPLACED_GONE`]).
+#[cfg(windows)]
+const REPLACED_MOST_MS: u64 = 30_000;
+
+/// With [`slots_follow`]: how long a replaced copy is kept after its slots
+/// were told to move. They move once the submission that told them has run
+/// and a texture pass came after it, which a bake or a world load can hold
+/// up past a second.
+#[cfg(windows)]
+const REPLACED_MOVED_MS: u64 = 5_000;
+
+/// Whether the slots that show the replaced copies of the texture at
+/// `resource` were told to move to its new copy: the texture is gone, or its
+/// new copy was made and its `grown` is clear (an upload from its first
+/// level, or a copy into it, ran). `all`: the table's lock, held.
+#[cfg(windows)]
+fn slots_moved(all: &std::collections::BTreeSet<usize>, resource: usize) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !all.contains(&resource) {
+        return true;
+    }
+    // SAFETY: a texture leaves the table before it is freed, under the lock
+    // the caller holds (`Drop for Resource`).
+    let r = unsafe { &*(resource as *const Resource) };
+    if r.host.grown.load(Relaxed) {
+        return false;
+    }
+    let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+    // (None: no copy now; one let go before it told the slots gave its
+    // `grown` back to the texture, above.)
+    made.as_ref().is_some_and(|(copy, _)| !copy.grown.load(Relaxed))
+}
 
 /// Since the start: host copies made with a first level other than the
 /// title's, and their bytes; host copies replaced by one with more levels;
@@ -1509,7 +1622,9 @@ pub(crate) static HELD: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::
 #[cfg(windows)]
 pub(crate) fn want_level(this: This, first: u32) {
     use std::sync::atomic::Ordering::Relaxed;
-    if this.is_null() || !held_only() {
+    // (With [`held_untiled`] too: a host copy made level by level has every
+    // level, base 0, and is left as it is below.)
+    if this.is_null() || !held_views() {
         return;
     }
     let r = resource(this);
@@ -1530,7 +1645,12 @@ pub(crate) fn want_level(this: This, first: u32) {
     r.host.grown.store(true, Relaxed);
     HELD[2].fetch_add(1, Relaxed);
     if let Some(old) = made.take() {
-        REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push((crate::host::moment(), old));
+        REPLACED.lock().unwrap_or_else(|e| e.into_inner()).push(Replaced {
+            at: crate::host::moment(),
+            resource: this as usize,
+            moved: false,
+            made: old,
+        });
     }
 }
 
@@ -1793,9 +1913,14 @@ fn hosted(this: This, make: bool) -> Option<Made> {
             }
         }
         // The levels views show ([`held_only`]), those of the slots shaders
-        // pick by index among them.
+        // pick by index among them. ([`held_untiled`]: only for a host copy
+        // not made level by level just above; that one has every level.)
         let mut base = 0;
-        if shape_fits && r.host.placed.load(Relaxed) && held_only() && alias_of(this).is_none() {
+        if shape_fits
+            && r.host.placed.load(Relaxed)
+            && (held_only() || (held_untiled() && tiled.is_none()))
+            && alias_of(this).is_none()
+        {
             let wanted = r.host.wanted.load(Relaxed);
             let viewed = crate::descriptor::host::first_viewed(r.data() as u64).unwrap_or(u32::MAX);
             let first = wanted.min(viewed);
@@ -1924,12 +2049,80 @@ pub(crate) fn room_past(memory: Option<[u64; 4]>, slack: u64) -> bool {
         // used. `VICTORY_TARGETS_RESERVE_SETTLE=1`: past that line, room
         // still while the settled reserve gives it ([`settled_room`]).
         Some([budget, used, ..]) => {
+            // `VICTORY_ROOM_REAL_GUARD=1`: not past the card's real line,
+            // whatever the weighed figure says (the pass before a bake keeps
+            // its own rule).
+            if slack == 0 && real_guard(budget, used) {
+                return false;
+            }
             let weighed = used.saturating_sub(crate::pool::texture_room()) + crate::shadow::card_room_kept();
             let line = (budget / 100 * room_percent()).saturating_add(slack);
             weighed + targets_room_kept() < line || settled_room(budget, used, weighed, line)
         }
         None => filled < WITHOUT_BUDGET.saturating_add(slack),
     }
+}
+
+/// The share of the card's budget the real guard stops at
+/// ([`real_guard`]), and the step to spare below it (a block of textures).
+#[cfg(any(windows, test))]
+const REAL_GUARD_PERCENT: u64 = 95;
+#[cfg(any(windows, test))]
+const REAL_GUARD_STEP: u64 = 64 << 20;
+
+/// Whether the card's memory in use `used`, as the system counts it, is
+/// within [`REAL_GUARD_STEP`] of [`REAL_GUARD_PERCENT`] of `budget`.
+#[cfg(any(windows, test))]
+fn past_real_line(budget: u64, used: u64) -> bool {
+    used.saturating_add(REAL_GUARD_STEP) >= budget / 100 * REAL_GUARD_PERCENT
+}
+
+/// Askings of [`room`] answered no by [`real_guard`] alone, since the start.
+#[cfg(windows)]
+pub(crate) static REAL_GUARDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `VICTORY_ROOM_REAL_GUARD=1` (unset: as before, never asked): [`room`]
+/// also says no while the card's memory in use as the system counts it is
+/// past its real line ([`past_real_line`]: 95 % of the budget, less a
+/// block). That count takes in the free parts of our texture blocks, which
+/// the weighed figure of [`room_past`] leaves out, and the pool grows by
+/// whole blocks with no budget test of its own. Past the budget the system
+/// moves the card's memory into the PC's: run 072100 went from 0.6 to 71 ms
+/// of GPU time a frame once a smaller target reserve stopped covering the
+/// pool's holes, while the weighed figure stayed under its line. With the
+/// guard the texture queue waits there, and the idle sweep makes room
+/// (`let_go_idle`, `crate::host::vram_keep`), as at the queue's own line.
+/// The pass before a decoration bake keeps its own rule (`slack`: up to the
+/// budget, `draw.rs` `bake_room_open`). Said at 1, 2, 4, ... refusals.
+#[cfg(windows)]
+fn real_guard(budget: u64, used: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var("VICTORY_ROOM_REAL_GUARD").is_ok_and(|v| v.trim() == "1");
+        if on {
+            tracing::info!(
+                "the texture queue also stops at {REAL_GUARD_PERCENT} % of the card's budget less a block, by the system's \
+                 own count with the free parts of our blocks (VICTORY_ROOM_REAL_GUARD=1)"
+            );
+        }
+        on
+    });
+    if !on || !past_real_line(budget, used) {
+        return false;
+    }
+    let n = REAL_GUARDED.fetch_add(1, Relaxed) + 1;
+    if n.is_power_of_two() {
+        tracing::info!(
+            "the card's room said no by its real use (VICTORY_ROOM_REAL_GUARD=1): {n} times so far; {} MB in use of a budget \
+             of {} MB (the line {} MB), {} MB of it free inside our texture blocks",
+            used >> 20,
+            budget >> 20,
+            (budget / 100 * REAL_GUARD_PERCENT).saturating_sub(REAL_GUARD_STEP) >> 20,
+            crate::pool::texture_room() >> 20
+        );
+    }
+    true
 }
 
 /// The bytes of the card's memory the texture queue leaves free for
@@ -2415,14 +2608,51 @@ pub(crate) fn let_go_idle() {
         return;
     }
     // Copies replaced by ones with more levels, as any let go.
-    {
+    if held_untiled() {
+        // With [`slots_follow`], once their slots were told to move and a
+        // second after; else a second after they were replaced, as before.
+        // (Taken out of the table first: the table's lock is not held with
+        // the textures' or a copy's, which `want_level` holds it under.)
+        let follow = slots_follow();
+        let entries: Vec<Replaced> = REPLACED.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect();
+        let moved: Vec<bool> = {
+            let all = textures();
+            entries.iter().map(|e| e.moved || slots_moved(&all, e.resource)).collect()
+        };
+        let (mut keep, mut gone) = (Vec::new(), Vec::new());
+        for (mut e, moved) in entries.into_iter().zip(moved) {
+            let late = if follow && !e.moved && moved {
+                // A second from now.
+                e.moved = true;
+                e.at = crate::host::moment();
+                false
+            } else if follow && !moved {
+                crate::host::long_ago(e.at, REPLACED_MOST_MS, IDLE_FRAMES)
+            } else if follow {
+                crate::host::long_ago(e.at, REPLACED_MOVED_MS, IDLE_FRAMES)
+            } else {
+                crate::host::long_ago(e.at, 1000, IDLE_FRAMES)
+            };
+            if late {
+                REPLACED_GONE[if moved { 0 } else { 1 }].fetch_add(1, Relaxed);
+                gone.push(e.made);
+            } else {
+                keep.push(e);
+            }
+        }
+        REPLACED_GONE[2].store(keep.len() as u64, Relaxed);
+        REPLACED.lock().unwrap_or_else(|e| e.into_inner()).extend(keep);
+        for made in gone {
+            crate::host::retire(made);
+        }
+    } else {
         let mut replaced = REPLACED.lock().unwrap_or_else(|e| e.into_inner());
         let (gone, keep): (Vec<_>, Vec<_>) =
-            replaced.drain(..).partition(|(at, _)| crate::host::long_ago(*at, 1000, IDLE_FRAMES));
+            replaced.drain(..).partition(|e| crate::host::long_ago(e.at, 1000, IDLE_FRAMES));
         *replaced = keep;
         drop(replaced);
-        for (_, made) in gone {
-            crate::host::retire(made);
+        for e in gone {
+            crate::host::retire(e.made);
         }
     }
     let memory = crate::host::host().and_then(|h| h.video_memory());
@@ -2507,6 +2737,12 @@ pub(crate) fn let_go_idle() {
         };
         if let Some((host, _)) = gone {
             r.host.gone.store(true, Relaxed);
+            // A copy whose slots were not told to move yet (it took the
+            // place of one with fewer levels and no upload of all of it ran):
+            // the next copy tells them ([`slots_follow`]).
+            if slots_follow() && host.grown.load(Relaxed) {
+                r.host.grown.store(true, Relaxed);
+            }
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
             went += 1;
@@ -2517,10 +2753,16 @@ pub(crate) fn let_go_idle() {
             crate::host::retire(host);
         }
     }
+    if crate::pool::compact_on() {
+        compact_sweep(&all, &mut went, &mut bytes, &mut first);
+    }
     placed_sweep(&all, &mut went, &mut bytes, &mut first);
     SWEPT_US[0].fetch_add(1, Relaxed);
     SWEPT_US[1].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
     SWEPT_US[2].fetch_max(began.elapsed().as_micros() as u64, Relaxed);
+    // (After the sweep's own time: the census's is logged by itself.)
+    #[cfg(feature = "diagnostics")]
+    pool_census(&all);
     if went > 0 {
         crate::host::trail(|| {
             format!(
@@ -2529,6 +2771,315 @@ pub(crate) fn let_go_idle() {
                 first.unwrap_or(0)
             )
         });
+    }
+}
+
+/// `VICTORY_POOL_CENSUS=1` (diagnostics only; unset: nothing is walked or
+/// logged, as before): every 10 s, what holds the bytes of the texture
+/// pool's blocks. Block compaction's first form (`VICTORY_POOL_COMPACT=1`,
+/// 286fda9) emptied 2 of the 114 blocks it marked (pair 213339/213634): the
+/// sparse blocks are held by something, and this says by what before the
+/// next form is chosen (VRAMplan 2a).
+///
+/// Each host copy of a texture the title fills that lies in a block
+/// (`crate::pool::block_of`; copies made of tiles are not in one) counts its
+/// bytes in the first class that fits, in the order of the sweep's own tests
+/// (`let_go_idle`): the host wrote it; a list holds it (more than one
+/// `Arc`); a descriptor slot shows it (more than one reference to the
+/// texture), used in the last 10 s, in the last 60 s, or longer ago; nothing
+/// holds it and it was used in the last 10 s; never noted as used (the
+/// sweep passes those over); free to go now. Then, by how full their block
+/// is (`crate::pool::fill_class`): the blocks, the bytes their pieces take,
+/// of them resting and found under no copy (copies retired and not dropped
+/// yet, replaced ones), the classes; the blocks every found copy of could go
+/// now, and those that only slot views idle 60 s or more hold.
+///
+/// The walk is done under the lock the caller holds, about a microsecond a
+/// copy (a private-data query and a reference count); its time is logged.
+#[cfg(all(windows, feature = "diagnostics"))]
+fn pool_census(all: &std::collections::BTreeSet<usize>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    const EVERY_MS: u64 = 10_000;
+    const FRAMES: u64 = 4;
+    const CLASSES: usize = 8;
+    const NAMES: [&str; CLASSES] = [
+        "host-written",
+        "held by a list",
+        "shown by a slot, used <10 s",
+        "shown by a slot, idle 10-60 s",
+        "shown by a slot, idle >=60 s",
+        "held by nothing, used <10 s",
+        "never noted as used",
+        "free to go now",
+    ];
+    // Slots idle 60 s or more: the class compaction could only move by
+    // making the copy again elsewhere.
+    const SLOTS_IDLE: usize = 4;
+    const FREE: usize = CLASSES - 1;
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ON.get_or_init(|| std::env::var("VICTORY_POOL_CENSUS").is_ok_and(|v| v.trim() == "1")) {
+        return;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now.saturating_sub(LAST.load(Relaxed)) < EVERY_MS {
+        return;
+    }
+    let began = std::time::Instant::now();
+    // (Busy: asked again at the next sweep, a second later.)
+    let Some(blocks) = crate::pool::block_census() else { return };
+    LAST.store(now, Relaxed);
+    let mut by_block = vec![[0u64; CLASSES]; blocks.len()];
+    // The same copies in Form B's four classes (notes/pool-compact-formb.md,
+    // stage 0): free-able (Form A could take it), movable (used in the last
+    // 10 s: Form B moves it at its next use), pinned idle (a slot or a list
+    // names it, idle 10 s or more), other (host-written, never noted used).
+    const FREEABLE: usize = 0;
+    const MOVABLE: usize = 1;
+    const PINNED: usize = 2;
+    const OTHER: usize = 3;
+    let mut form_b = vec![[0u64; 4]; blocks.len()];
+    // Host copies the title fills not in a block, and their bytes.
+    let mut outside = [0u64; 2];
+    for &at in all.iter() {
+        // SAFETY: as in `let_go_idle`: a texture leaves the table before it
+        // is freed, under the lock the caller holds.
+        let r = unsafe { &*(at as *const Resource) };
+        if !fills(&r.desc) {
+            continue;
+        }
+        let made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((host, _)) = made.as_ref() else { continue };
+        if host.tiled.is_some() {
+            continue;
+        }
+        let Some(block) = crate::pool::block_of(&host.texture) else {
+            outside[0] += 1;
+            outside[1] += host.bytes;
+            continue;
+        };
+        let used = r.host.used.load(Relaxed);
+        let within = |ms| used != 0 && !crate::host::long_ago(used, ms, FRAMES);
+        let class = if crate::texture::host_wrote(at) {
+            0
+        } else if std::sync::Arc::strong_count(host) > 1 {
+            1
+        } else if crate::host::references(&host.texture) > 1 {
+            if within(10_000) {
+                2
+            } else if within(60_000) {
+                3
+            } else {
+                SLOTS_IDLE
+            }
+        } else if used == 0 {
+            6
+        } else if within(10_000) {
+            5
+        } else {
+            FREE
+        };
+        if let Some(b) = by_block.get_mut(block) {
+            b[class] += host.bytes;
+        }
+        let b_class = if class == 0 || used == 0 {
+            OTHER
+        } else if class == FREE {
+            FREEABLE
+        } else if within(10_000) {
+            MOVABLE
+        } else {
+            PINNED
+        };
+        if let Some(b) = form_b.get_mut(block) {
+            b[b_class] += host.bytes;
+        }
+    }
+    // By fill class: blocks, bytes taken, resting, found under no copy,
+    // the classes; blocks every found copy of could go now and their bytes
+    // taken; blocks only idle slot views hold and their bytes taken.
+    let mut count = [0u64; 4];
+    let mut taken_by = [0u64; 4];
+    let mut resting_by = [0u64; 4];
+    let mut unfound_by = [0u64; 4];
+    let mut classes = [[0u64; CLASSES]; 4];
+    let mut could = [[0u64; 2]; 4];
+    let mut slots_only = [[0u64; 2]; 4];
+    let (mut holes, mut largest) = (0u64, 0u64);
+    for (i, b) in blocks.iter().enumerate() {
+        let Some([taken, resting, free_range]) = *b else { continue };
+        let c = crate::pool::fill_class(taken);
+        count[c] += 1;
+        taken_by[c] += taken;
+        resting_by[c] += resting;
+        if taken > 0 {
+            holes += crate::pool::CENSUS_BLOCK - taken;
+            largest = largest.max(free_range);
+        }
+        let found = by_block[i];
+        unfound_by[c] += taken.saturating_sub(resting + found.iter().sum::<u64>());
+        for (all_of, of_block) in classes[c].iter_mut().zip(found) {
+            *all_of += of_block;
+        }
+        let held: u64 = found[..FREE].iter().sum();
+        if taken > 0 && held == 0 && found[FREE] > 0 {
+            could[c][0] += 1;
+            could[c][1] += taken;
+        }
+        if found[SLOTS_IDLE] > 0 && held == found[SLOTS_IDLE] {
+            slots_only[c][0] += 1;
+            slots_only[c][1] += taken;
+        }
+    }
+    let mb = |b: u64| b >> 20;
+    // Form B's stage-0 line: the 16 sparsest blocks that are not empty.
+    let mut sparsest: Vec<(u64, usize)> =
+        blocks.iter().enumerate().filter_map(|(i, b)| b.filter(|b| b[0] > 0).map(|b| (b[0], i))).collect();
+    sparsest.sort_unstable();
+    sparsest.truncate(16);
+    let (mut used16, mut sums, mut emptiable) = (0u64, [0u64; 4], [0u64; 2]);
+    for &(taken, i) in &sparsest {
+        used16 += taken;
+        for (sum, of_block) in sums.iter_mut().zip(form_b[i]) {
+            *sum += of_block;
+        }
+        if form_b[i][PINNED] == 0 && form_b[i][OTHER] == 0 {
+            emptiable[0] += 1;
+            emptiable[1] += taken;
+        }
+    }
+    tracing::info!(
+        "POOL-CENSUS sparse {} blocks: used {} MB, free {} MB; free-able {} MB, movable {} MB, pinned idle {} MB, other {} MB; \
+         a move could empty {} of them ({} MB taken)",
+        sparsest.len(),
+        mb(used16),
+        mb((sparsest.len() as u64 * crate::pool::CENSUS_BLOCK).saturating_sub(used16)),
+        mb(sums[FREEABLE]),
+        mb(sums[MOVABLE]),
+        mb(sums[PINNED]),
+        mb(sums[OTHER]),
+        emptiable[0],
+        mb(emptiable[1])
+    );
+    tracing::info!(
+        "POOL-CENSUS (VICTORY_POOL_CENSUS=1): {} blocks of textures, {} empty; holes {} MB (the largest free range {} MB); \
+         host copies the title fills not in a block {} ({} MB); took {:.1} ms",
+        count.iter().sum::<u64>(),
+        count[0],
+        mb(holes),
+        mb(largest),
+        outside[0],
+        mb(outside[1]),
+        began.elapsed().as_secs_f64() * 1e3
+    );
+    for (c, what) in [(1, "under 25 % full"), (2, "25-75 % full"), (3, "over 75 % full")] {
+        let by_class = NAMES.iter().zip(classes[c]).map(|(n, b)| format!("{n} {}", mb(b))).collect::<Vec<_>>().join(", ");
+        tracing::info!(
+            "POOL-CENSUS blocks {what}: {} blocks, {} MB taken ({} MB resting, {} MB under no copy found); the copies by what \
+             holds them (MB): {by_class}; every copy found could go now in {} blocks ({} MB taken); only slot views idle \
+             60 s or more hold {} blocks ({} MB taken)",
+            count[c],
+            mb(taken_by[c]),
+            mb(resting_by[c]),
+            mb(unfound_by[c]),
+            could[c][0],
+            mb(could[c][1]),
+            slots_only[c][0],
+            mb(slots_only[c][1])
+        );
+    }
+}
+
+/// `VICTORY_POOL_COMPACT=1` (unset: not called, as before): the host copies
+/// of textures the title fills that lie in a block of the texture pool being
+/// emptied (`crate::pool::compact_on`, which says why: 1.4-1.8 GB of holes in
+/// 141 blocks after 100 s on the late save, each byte card memory and the
+/// PC's commit) go, so that their block becomes whole and is let go. A copy
+/// goes on the sweep's own tests: the title fills it and the host never
+/// copied into it, only the resource holds it and no slot views it (one
+/// `Arc`, one reference to the texture), it is not made of tiles, and
+/// nothing asked for it for `VICTORY_POOL_COMPACT_IDLE_MS` ms (unset:
+/// 10,000) and 4 frames; then only if its block is being emptied
+/// (`crate::pool::block_of`). At most 256 MB go per look, and the textures
+/// are looked at once a second at most (the look asks each idle texture's
+/// private data). It goes as any idle copy does (staging state, `wanted`,
+/// the `gone` mark, [`KINDS`], [`crate::host::retire`], the trail of
+/// [`let_go_idle`]); the next use makes it anew and uploads it again.
+#[cfg(windows)]
+fn compact_sweep(all: &std::collections::BTreeSet<usize>, went: &mut u64, bytes: &mut u64, first: &mut Option<usize>) {
+    use std::sync::atomic::Ordering::Relaxed;
+    const IDLE_FRAMES: u64 = 4;
+    const MOST: u64 = 256 << 20;
+    const EVERY_MS: u64 = 1000;
+    static IDLE_MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let idle_ms = *IDLE_MS.get_or_init(|| {
+        std::env::var("VICTORY_POOL_COMPACT_IDLE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(10_000)
+    });
+    let draining = crate::pool::compact_tick();
+    if !draining.contains(&true) {
+        return;
+    }
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = crate::host::now_ms();
+    if now.saturating_sub(LAST.load(Relaxed)) < EVERY_MS {
+        return;
+    }
+    LAST.store(now, Relaxed);
+    // (`all`: the caller's `textures()` guard; taking it again is a
+    // self-deadlock, as `placed_sweep` found.)
+    let (mut let_go, mut let_go_bytes) = (0u64, 0u64);
+    for &at in all.iter() {
+        if let_go_bytes >= MOST {
+            break;
+        }
+        // SAFETY: a texture leaves the table before it is freed, under the
+        // lock the caller holds (`Drop for Resource`).
+        let r = unsafe { &*(at as *const Resource) };
+        // (Without its lock first: most were used lately or have none.)
+        let used = r.host.used.load(Relaxed);
+        if used == 0 || !fills(&r.desc) || !crate::host::long_ago(used, idle_ms, IDLE_FRAMES) || crate::texture::host_wrote(at) {
+            continue;
+        }
+        let gone = {
+            let mut made = r.host.made.lock().unwrap_or_else(|e| e.into_inner());
+            let idle = made.as_ref().is_some_and(|(host, _)| {
+                crate::host::long_ago(r.host.used.load(Relaxed), idle_ms, IDLE_FRAMES)
+                    && std::sync::Arc::strong_count(host) == 1
+                    && crate::host::references(&host.texture) == 1
+                    && host.tiled.is_none()
+                    && crate::pool::block_of(&host.texture).is_some_and(|i| draining.get(i) == Some(&true))
+            });
+            if idle {
+                // Under the lock, as in `let_go_idle`.
+                crate::texture::unstage(at as This);
+                r.host.wanted.store(u32::MAX, Relaxed);
+                made.take()
+            } else {
+                None
+            }
+        };
+        if let Some((host, _)) = gone {
+            r.host.gone.store(true, Relaxed);
+            // A copy whose slots were not told to move yet (it took the
+            // place of one with fewer levels and no upload of all of it ran):
+            // the next copy tells them ([`slots_follow`]).
+            if slots_follow() && host.grown.load(Relaxed) {
+                r.host.grown.store(true, Relaxed);
+            }
+            KINDS[2].fetch_add(1, Relaxed);
+            KINDS[3].fetch_add(host.bytes, Relaxed);
+            *went += 1;
+            *bytes += host.bytes;
+            if first.is_none() {
+                *first = Some(at);
+            }
+            let_go += 1;
+            let_go_bytes += host.bytes;
+            crate::host::retire(host);
+        }
+    }
+    if let_go > 0 {
+        crate::pool::compact_let_go(let_go, let_go_bytes);
     }
 }
 
@@ -2619,6 +3170,12 @@ fn placed_sweep(all: &std::collections::BTreeSet<usize>, went: &mut u64, bytes: 
         };
         if let Some((host, _)) = gone {
             r.host.gone.store(true, Relaxed);
+            // A copy whose slots were not told to move yet (it took the
+            // place of one with fewer levels and no upload of all of it ran):
+            // the next copy tells them ([`slots_follow`]).
+            if slots_follow() && host.grown.load(Relaxed) {
+                r.host.grown.store(true, Relaxed);
+            }
             KINDS[2].fetch_add(1, Relaxed);
             KINDS[3].fetch_add(host.bytes, Relaxed);
             *went += 1;
@@ -3850,6 +4407,19 @@ pub(crate) fn test_buffer(width: u64) -> This {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_real_line_is_95_percent_less_a_block() {
+        const MB: u64 = 1 << 20;
+        let budget = 14_653 * MB;
+        let line = budget / 100 * 95;
+        assert!(!past_real_line(budget, 12_587 * MB), "the late save's 86 % is under it");
+        assert!(!past_real_line(budget, line - REAL_GUARD_STEP - 1));
+        assert!(past_real_line(budget, line - REAL_GUARD_STEP));
+        assert!(past_real_line(budget, budget));
+        assert!(past_real_line(budget, u64::MAX), "no overflow");
+        assert!(past_real_line(0, 0), "no budget: no room by this rule");
+    }
     use crate::object::slot;
 
     /// `VICTORY_E5_TARGETS` (from codec_d 30e54b4, default flipped):

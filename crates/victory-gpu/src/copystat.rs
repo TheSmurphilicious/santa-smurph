@@ -839,6 +839,44 @@ fn log_memory_map() {
         groups.len(),
         biggest.join("; ")
     );
+    // `VICTORY_MADE_BY=1`: which of our live buffers lie in the 64 MB and
+    // 32 MB write-combined allocations (by their CPU addresses), and how
+    // many of those allocations hold none of ours.
+    if crate::madeby::on() {
+        for size in [64usize << 20, 32 << 20] {
+            let mut allocations = 0u64;
+            let mut committed_mb = 0u64;
+            let mut empty = (0u64, 0u64);
+            let mut by: HashMap<String, (u64, u64, u64)> = HashMap::new();
+            for (&base, &(k, bytes)) in &by_allocation {
+                if k != 5 || whole.get(&base).copied() != Some(size) {
+                    continue;
+                }
+                allocations += 1;
+                committed_mb += bytes >> 20;
+                let found = crate::madeby::inside(base, size);
+                if found.is_empty() {
+                    empty.0 += 1;
+                    empty.1 += bytes >> 20;
+                }
+                for (key, n, b) in found {
+                    let e = by.entry(crate::madeby::name(key)).or_default();
+                    e.0 += 1;
+                    e.1 += n;
+                    e.2 += b >> 20;
+                }
+            }
+            let mut by: Vec<(String, (u64, u64, u64))> = by.into_iter().collect();
+            by.sort_by_key(|r| std::cmp::Reverse(r.1.0));
+            tracing::info!(
+                "MADE-BY in the {} MB write-combined allocations: {allocations} ({committed_mb} MB committed); with none of our live buffers: {} ({} MB); with ours (allocations, buffers, MB): {}",
+                size >> 20,
+                empty.0,
+                empty.1,
+                by.iter().take(10).map(|(n, (a, b, mb))| format!("{n} {a}/{b}/{mb}")).collect::<Vec<_>>().join("; ")
+            );
+        }
+    }
 }
 
 /// Logs where the memory is: the process and the PC, then what this crate
@@ -864,6 +902,7 @@ fn log_memory() {
     if let Some(h) = crate::host::host() {
         h.log_video_memory("with the memory line");
     }
+    crate::madeby::log();
     // What else holds memory: the map, on a thread of its own, with every
     // sixth line; and what the shader table and the pipeline library keep.
     static LINES: AtomicU64 = AtomicU64::new(0);
@@ -925,8 +964,22 @@ fn log_memory() {
         let [textures, staging] = crate::pool::memory();
         let [copies_cpu, copies_card] = crate::pool::copies_memory();
         tracing::info!(
-            "memory in blocks (VICTORY_TEXTURE_POOL=0 turns them off): {textures} MB of textures, {staging} MB of their staging buffers; copies of title buffers (VICTORY_COPY_POOL=1): {copies_cpu} MB of CPU sides, {copies_card} MB of card sides"
+            "memory in blocks (VICTORY_TEXTURE_POOL=0 turns them off): {textures} MB of textures ({} MB of them free), {staging} MB of their staging buffers; copies of title buffers (VICTORY_COPY_POOL=1): {copies_cpu} MB of CPU sides, {copies_card} MB of card sides",
+            crate::pool::texture_room() >> 20
         );
+    }
+    {
+        let [n, bytes, zeros, found, remade, tiled_n, tiled_bytes, other_n, other_bytes] =
+            crate::texture::on_demand_memory();
+        if n != 0 || found != 0 || tiled_n != 0 || other_n != 0 {
+            tracing::info!(
+                "STAGE-HELD (VICTORY_STAGE_HELD=1 stages the held levels only, VICTORY_HELD_LEVELS_TILED=1 keeps the others from the first level viewed; =0 only counts): staging buffers of textures made level by level: {n} alive {} MB, {} MB of them levels not held at their last detiling (zeros); since the start: {found} detilings found a level held that their buffer did not have, {remade} buffers made anew for one; uploads of textures picked by index: {tiled_n} made level by level reading {} MB, {other_n} others reading {} MB",
+                bytes >> 20,
+                zeros >> 20,
+                tiled_bytes >> 20,
+                other_bytes >> 20,
+            );
+        }
     }
     let targets = crate::resource::targets_census();
     tracing::info!(

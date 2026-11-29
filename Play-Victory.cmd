@@ -133,6 +133,17 @@ rem probes' memory was never written: violet curtains, plants and trees). Not in
 if not defined VICTORY_ACTIVATE_RAYS set "VICTORY_ACTIVATE_RAYS=1"
 rem The host's copies of title buffers are made outside the buffer lock: the world-load freeze halves. Off: VICTORY_LOOKUP_UNLOCKED=0
 if not defined VICTORY_LOOKUP_UNLOCKED set "VICTORY_LOOKUP_UNLOCKED=1"
+rem 2026-11-28: textures, less memory and fewer hitches. A texture made level by level is staged from the largest level the
+rem title holds instead of its whole chain with zeros; a placed texture not made level by level is kept and uploaded from the
+rem first level its views show (a replaced copy is kept until the views that showed it have moved). Late save at 150 s: private
+rem memory -6 GB, card -5 GB; intro bench: hitches about halved (130 -> 63, 189 -> 92); a 600-s walk soak clean. Over a long
+rem session the card still fills up to its keep line. Off: VICTORY_STAGE_HELD=0 VICTORY_HELD_LEVELS_TILED=0
+if not defined VICTORY_STAGE_HELD set "VICTORY_STAGE_HELD=1"
+if not defined VICTORY_HELD_LEVELS_TILED set "VICTORY_HELD_LEVELS_TILED=1"
+rem 2026-11-29: the rings of render target and depth views that every recording thread takes from hold 65536 slots instead of
+rem 1024: at 1024 they went round every ~0.2 s in town, so a thread held up that long bound a view another thread had written
+rem again (the likely cause of a rare driver crash under OMSetRenderTargets). Off: VICTORY_RTV_RING=1024
+if not defined VICTORY_RTV_RING set "VICTORY_RTV_RING=65536"
 rem The indoor diffuse light's stand-in (foxhound's reflections stand-in and depth fix, 2026-11-27): the rooms' flat,
 rem fuzzy light. Off: VICTORY_AMBIENT_SPECULAR=0 VICTORY_AMBIENT_DEPTH_CHECK=0
 if not defined VICTORY_AMBIENT_SPECULAR set "VICTORY_AMBIENT_SPECULAR=1"

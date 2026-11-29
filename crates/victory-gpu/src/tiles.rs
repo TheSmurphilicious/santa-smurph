@@ -443,6 +443,13 @@ impl Tiled {
         }
     }
 
+    /// The first of the levels the card packs into shared tiles, which get
+    /// their tiles together ([`Tiled::with_level`]); the number of levels
+    /// when it packs none. (`texture.rs` `held_start`.)
+    pub(crate) fn first_packed(&self) -> u32 {
+        self.standard.len() as u32
+    }
+
     /// Of `levels`, the ones that have no tiles now and that no list
     /// recorded before has claimed: the caller's list writes them with
     /// zeros before the card's own write, so that what the write does not

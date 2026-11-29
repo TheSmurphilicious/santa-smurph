@@ -6655,6 +6655,8 @@ fn made_at_once(bare: Vec<((u64, usize), u64)>) -> Vec<Option<Arc<Shadow>>> {
             }
             continue;
         }
+        #[cfg(feature = "diagnostics")]
+        crate::madeby::mapped(&buffer, data);
         zero_if_pooled(&buffer, data.cast(), size);
         ready.push((key, end, copy_of(key, end - key.0, size, (buffer, data.cast()), card)));
     }
@@ -6834,7 +6836,9 @@ fn sides_together(host: &crate::host::Host, sizes: &[u64]) -> Vec<Option<Sides>>
                 }
                 return None;
             }
-            zero_if_pooled(&buffer, data.cast(), size);
+            #[cfg(feature = "diagnostics")]
+        crate::madeby::mapped(&buffer, data);
+        zero_if_pooled(&buffer, data.cast(), size);
             Some(((buffer, data.cast()), card))
         })
         .collect()

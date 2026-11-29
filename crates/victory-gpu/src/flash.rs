@@ -9,7 +9,10 @@
 //! the whole picture (luminance, mean absolute difference over 0-255: both
 //! d(A,B) and d(B,A') over `VICTORY_FLASH_TRIGGER_D`, default 12, and
 //! d(A,A') under a third of the smaller) or in a tile of a 4x4 grid (both
-//! over twice that, 24, and d(A,A') under a third of it, 8).
+//! over twice that, 24, and d(A,A') under a third of it, 8). "A third" is
+//! `VICTORY_FLASH_TRIGGER_AA` (default 3: d(A,A') times it must stay under
+//! the flash's difference); 1.5 also takes a flash whose neighbours move a
+//! little (the cell cutscene's glass frame: d(A,A') ~11 against d(A,B) ~30).
 //!
 //! At a flash, at most one a second:
 //! - one WARN line, `flash trigger (VICTORY_FLASH_TRIGGER): a one-frame
@@ -102,6 +105,20 @@ fn threshold() -> f32 {
             .and_then(|v| v.trim().parse::<f32>().ok())
             .filter(|d| d.is_finite() && *d > 0.0)
             .unwrap_or(12.0)
+    })
+}
+
+/// `VICTORY_FLASH_TRIGGER_AA`: how close the frame after a flash must come
+/// back to the one before: d(A,A') times this stays under the flash's own
+/// difference (default 3, as before; at least 1).
+fn back_within() -> f32 {
+    static K: OnceLock<f32> = OnceLock::new();
+    *K.get_or_init(|| {
+        std::env::var("VICTORY_FLASH_TRIGGER_AA")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .filter(|k| k.is_finite() && *k >= 1.0)
+            .unwrap_or(3.0)
     })
 }
 
@@ -427,10 +444,11 @@ struct Flash {
 /// `a2`, by flash.py's rule.
 fn judge(a: &[u8], b: &[u8], a2: &[u8], d: f32) -> Option<Flash> {
     let ((ab, tab), (ba, tba), (aa, taa)) = (differ(a, b), differ(b, a2), differ(a, a2));
-    let whole = ab > d && ba > d && aa * 3.0 < ab.min(ba);
+    let k = back_within();
+    let whole = ab > d && ba > d && aa * k < ab.min(ba);
     let tile = 2.0 * d;
     let tiles: Vec<(usize, usize, f32)> = (0..TILES)
-        .filter(|&t| tab[t] > tile && tba[t] > tile && taa[t] * 3.0 < tile)
+        .filter(|&t| tab[t] > tile && tba[t] > tile && taa[t] * k < tile)
         .map(|t| (t % ACROSS, t / ACROSS, tab[t].min(tba[t])))
         .collect();
     (whole || !tiles.is_empty()).then_some(Flash { whole, ab, ba, aa, tiles })
@@ -585,7 +603,7 @@ impl State {
             if flash.whole { " (whole picture)" } else { "" },
             tiles.join(", "),
             2.0 * threshold(),
-            2.0 * threshold() / 3.0,
+            2.0 * threshold() / back_within(),
         );
         #[cfg(feature = "diagnostics")]
         crate::descriptor::host::flash_slots_dump(token, frame);
