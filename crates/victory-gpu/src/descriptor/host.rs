@@ -3149,6 +3149,7 @@ impl HostHeap {
     /// those entries (a bit each), which the caller does not make again.
     /// The other slots hold null views; the caller makes them as before.
     /// `None`: no such template, nothing made.
+    #[allow(clippy::wrong_self_convention)] // from a template of this heap's, not a constructor
     pub(crate) fn from_template(&self, recording: u64, words: &[Option<[u32; 3]>], first: u32) -> Option<u64> {
         let n = words.len() as u32;
         if self.sampler || n == 0 || n > 64 {

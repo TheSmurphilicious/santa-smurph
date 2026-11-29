@@ -107,7 +107,7 @@ pub(super) fn submission(runs: &[&HostList], air: &[(usize, usize)]) {
                 Some(unwritten) => Some((unwritten, 1)),
                 None => {
                     c[6] += 1;
-                    if UNKNOWN.fetch_add(1, Ordering::Relaxed) % SAMPLE != 0 {
+                    if !UNKNOWN.fetch_add(1, Ordering::Relaxed).is_multiple_of(SAMPLE) {
                         None
                     } else {
                         c[7] += 1;

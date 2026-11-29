@@ -3340,7 +3340,7 @@ impl Player {
                     continue;
                 }
                 for (j, l) in all.iter().enumerate() {
-                    self.worker.queue.ExecuteCommandLists(&[l.clone()]);
+                    self.worker.queue.ExecuteCommandLists(std::slice::from_ref(l));
                     self.worker.idle().with_context(|| {
                         format!("the card was lost running list {j} of a submission (--wait-lists)")
                     })?;

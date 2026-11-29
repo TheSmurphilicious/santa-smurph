@@ -241,9 +241,11 @@ pub(crate) mod steps {
     pub(crate) const RESIDENT: usize = 10;
     pub(crate) const MAPPED: usize = 11;
     pub(crate) const TEX_MAKE: usize = 12;
+    #[allow(dead_code)] // slot 13 of the numbered table: no site counts it now, the numbers stay
     pub(crate) const STAGING: usize = 13;
     pub(crate) const TABLES: usize = 14;
     pub(crate) const CLOSE: usize = 15;
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))] // read by diagnostics builds' log lines
     pub(crate) const N: usize = 16;
 
     #[cfg(not(feature = "diagnostics"))]
@@ -1317,6 +1319,7 @@ mod tests {
         let kept = record(slot.as_ptr() as u64);
         slot[1] = 99;
         assert_eq!(kept[1], 2);
+        assert_eq!(slot[1], 99);
         assert_eq!(record(0), [0; RECORD]);
     }
 }

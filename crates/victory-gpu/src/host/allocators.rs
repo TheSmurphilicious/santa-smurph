@@ -166,6 +166,7 @@ pub(crate) struct Hold<B: Backing> {
 /// Slots alive past which a warning is given once (pins or a leak).
 const MANY: u64 = 1024;
 /// Draining slots retired this many frames ago or more are pinned.
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))] // read by diagnostics builds' log lines
 const PINNED_FRAMES: u64 = 8;
 
 /// The slots a call claimed, to be reset once the lock is let go.
@@ -409,6 +410,7 @@ impl<B: Backing> Pool<B> {
     /// Slots by state now: free, appendable, draining; and of the draining
     /// ones those retired [`PINNED_FRAMES`] frames ago or more, the oldest's
     /// age in frames and the holds on it.
+    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))] // the log line of diagnostics builds and the tests
     pub(crate) fn census(&self) -> ([usize; 3], usize, u64, u32) {
         let frame = self.backing.frame();
         let state = self.lock();

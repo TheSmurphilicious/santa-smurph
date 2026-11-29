@@ -70,7 +70,7 @@ pub(crate) fn view(list: &HostList, address: u64, size: u32) -> Option<(std::syn
         log();
         None
     };
-    if size == 0 || (address % 256 != 0 && !biased()) {
+    if size == 0 || (!address.is_multiple_of(256) && !biased()) {
         return count(UNALIGNED);
     }
     let Some(shadow) = crate::shadow::find(address, u64::from(size)) else {
@@ -105,7 +105,7 @@ fn log() {
     static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
     static CALLS: AtomicU64 = AtomicU64::new(0);
     // (The clock once in a while, not per view.)
-    if CALLS.fetch_add(1, Relaxed) % 4096 != 0 {
+    if !CALLS.fetch_add(1, Relaxed).is_multiple_of(4096) {
         return;
     }
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());

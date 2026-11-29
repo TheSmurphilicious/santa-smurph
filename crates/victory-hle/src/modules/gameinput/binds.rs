@@ -401,7 +401,7 @@ mod tests {
         let mut now =
             Now { file: None, looked: None, changed: None, binds: None, driving: false, switch_was_down: false };
         let at = Instant::now();
-        let is_drive = |layout: Layout| keys_of(&layout, Part::RightTrigger) == [b'W'];
+        let is_drive = |layout: Layout| keys_of(&layout, Part::RightTrigger) == b"W";
         assert!(!is_drive(now.layout(at, |_| false)));
         assert!(is_drive(now.layout(at, |vk| vk == b'G')));
         // Held: no second change.

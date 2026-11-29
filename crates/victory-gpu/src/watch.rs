@@ -170,6 +170,7 @@ pub(crate) const JM_ASK_ONCE_END: usize = 3;
 pub(crate) const JM_WROTE: usize = 4;
 pub(crate) const JM_WRITES: usize = 5;
 pub(crate) const JM_LANDED_BESIDE: usize = 6;
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))] // read by diagnostics builds' log lines
 const JM_NAMES: [&str; 7] = ["ask_ahead", "ask_ahead_done", "ask_rest", "ask_once_end", "wrote", "writes", "landed_beside"];
 
 /// (diagnostics) Per [`journal_mut`] caller: holds, nanoseconds held, the
@@ -544,7 +545,7 @@ fn ask_early(every: std::time::Duration) {
                 idle = 0;
             }
             round += 1;
-            if round % 64 == 0 {
+            if round.is_multiple_of(64) {
                 hot.retain(|_, n| {
                     *n /= 2;
                     *n > 0

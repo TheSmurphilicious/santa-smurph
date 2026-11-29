@@ -1223,7 +1223,7 @@ impl Player {
                 word(if s.kind == slot::SRV { 4 } else { 2 }),
                 word(if s.kind == slot::SRV { 6 } else { 4 }),
                 word(if s.kind == slot::SRV { 7 } else { 5 }),
-                word(if s.kind == slot::SRV { 8 } else { 8 }),
+                word(8), // the flags: word 8 of a buffer SRV and of a buffer UAV alike
             ),
         }
     }

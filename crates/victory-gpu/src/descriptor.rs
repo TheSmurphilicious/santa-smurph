@@ -395,6 +395,7 @@ impl SyncedHeaps {
     /// it is, there is nothing to wait for. Without the switch, without the
     /// fence, or if the queue refuses the wait: dropped, waited for here,
     /// as before.
+    #[allow(clippy::wrong_self_convention)] // consumes the heap: it goes to the card
     pub(crate) fn to_card(mut self, queue: &windows::Win32::Graphics::Direct3D12::ID3D12CommandQueue) {
         use std::sync::atomic::Ordering::Relaxed;
         let Some(mine) = self.0 else {

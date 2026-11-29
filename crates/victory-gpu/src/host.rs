@@ -3099,6 +3099,7 @@ struct Flight {
 }
 
 /// One thing in the line of what waits for the card, in order.
+#[allow(clippy::large_enum_variant)] // a `Run` is most of them; boxing it would be a copy per flight
 enum Late {
     Run(Flight),
     /// A bottom-of-pipe write of the flight before it: address, what, bytes.
@@ -4042,7 +4043,7 @@ fn blame_stale(stale: &[(std::sync::Arc<crate::shadow::Shadow>, usize, usize)]) 
 /// title memory read, took `us`.
 #[cfg(feature = "diagnostics")]
 fn blamed(why: usize, us: u64) {
-    let (named, refused) = std::mem::replace(&mut *BLAMED.lock().unwrap_or_else(|e| e.into_inner()), (None, ""));
+    let (named, refused) = std::mem::take(&mut *BLAMED.lock().unwrap_or_else(|e| e.into_inner()));
     let (key, at) = match (why, named) {
         (WHY_READ | WHY_STALE, Some(named)) => named,
         (WHY_READ, None) => (("a host copy of what a copy done on the card wrote", refused, 0, 0, 0), 0),
@@ -4281,9 +4282,7 @@ pub(crate) fn join_break<'a>(ahead: impl Iterator<Item = &'a HostList>, next: &[
     }
     let mut joined = Vec::new();
     join_ranges(&mut joined, declared.iter().chain(&writes).chain(&backs).copied());
-    if blocked_by(&joined, next, false).is_none() {
-        return None;
-    }
+    blocked_by(&joined, next, false)?;
     #[cfg(feature = "diagnostics")]
     for (why, ranges) in [declared, writes, backs].into_iter().enumerate() {
         let mut alone = Vec::new();
@@ -7262,6 +7261,7 @@ impl Host {
         } else {
             (None, Some(self.send_guard()))
         };
+        #[allow(clippy::drop_non_drop)] // a step guard in diagnostics builds; nothing to drop otherwise
         drop(lock_step);
         let was_working = working(true);
         submitting(1, runs.len());
@@ -10092,7 +10092,9 @@ enum Touch {
     Refresh(usize, usize, usize),
     /// The copy is given to shaders.
     Write(usize),
-    /// Title memory is written.
+    /// Title memory is written. (The step walks of today never meet one;
+    /// [`written_spans`] stops at it, and its tests give it.)
+    #[allow(dead_code)]
     Title,
     Nothing,
     /// Another part of the submission begins.
@@ -11245,8 +11247,8 @@ impl Host {
             // middling (a texture's own staging), block-sized (64 MB and up).
             let class = match size {
                 ..=0x10_0000 => 0,
-                ..=0x80_0000 => 1,
-                ..0x400_0000 => 2,
+                0x10_0001..=0x80_0000 => 1,
+                0x80_0001..0x400_0000 => 2,
                 _ => 3,
             };
             MADE_BY_SIZE[2 * class].fetch_add(1, Ordering::Relaxed);

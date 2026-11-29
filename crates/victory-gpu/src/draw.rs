@@ -1964,7 +1964,7 @@ impl State {
                 } else {
                     crate::memory::Use::Reads
                 };
-                let Some(ready) = self.memory_ready(list, &t, compute, use_) else {
+                let Some(ready) = self.memory_ready(list, t, compute, use_) else {
                     once!("a shader that reads title memory by address without a view heap to hold its views: the draw is dropped");
                     return false;
                 };
@@ -4239,14 +4239,14 @@ impl State {
         if c.0 != frame {
             c.0 = frame;
             c.1 += 1;
-            if c.1 % 60 == 0 && !c.2.is_empty() {
+            if c.1.is_multiple_of(60) && !c.2.is_empty() {
                 use std::fmt::Write;
                 let frames = 60.0;
                 let total: u64 = c.2.values().map(|v| v.0).sum();
                 let tables: u64 = c.2.values().map(|v| v.1).sum();
                 let sets = c.2.len();
                 let mut rows: Vec<(&(String, String), &(u64, u64))> = c.2.iter().collect();
-                rows.sort_by(|a, b| b.1.0.cmp(&a.1.0));
+                rows.sort_by_key(|r| std::cmp::Reverse(r.1.0));
                 let mut text = String::new();
                 for ((name, targets), n) in rows.iter().take(30) {
                     let _ = write!(text, "\n  {:7.1} {:7.1}  {name} | {targets}", n.0 as f64 / frames, n.1 as f64 / frames);
@@ -4254,7 +4254,7 @@ impl State {
                 // The lane's per-draw cost rides on the fresh tables (their
                 // constant buffers are the card's fills): the same rows by
                 // those, the 20 largest.
-                rows.sort_by(|a, b| b.1.1.cmp(&a.1.1));
+                rows.sort_by_key(|r| std::cmp::Reverse(r.1.1));
                 let mut by_tables = String::new();
                 for ((name, targets), n) in rows.iter().take(20) {
                     let _ = write!(by_tables, "\n  {:7.1} {:7.1}  {name} | {targets}", n.0 as f64 / frames, n.1 as f64 / frames);
@@ -4311,7 +4311,7 @@ impl State {
             let draws: u32 = census.1.values().sum();
             if draws > 0 {
                 let mut rects: Vec<([i32; 4], u32)> = census.1.iter().map(|(r, n)| (*r, *n)).collect();
-                rects.sort_unstable_by(|a, b| b.1.cmp(&a.1));
+                rects.sort_unstable_by_key(|r| std::cmp::Reverse(r.1));
                 let scissors: Vec<String> = rects
                     .iter()
                     .take(5)
@@ -5446,7 +5446,7 @@ fn census_fill(constants: &mut u32, address: u64, size: u32) {
     if !table_census() {
         return;
     }
-    let aligned = u64::from(address % 256 == 0);
+    let aligned = u64::from(address.is_multiple_of(256));
     let by = CENSUS_SIZES.iter().position(|&s| s == size).unwrap_or(CENSUS_SIZES.len());
     for (i, n) in [(4, 1), (5, aligned), (6 + 2 * by, 1), (7 + 2 * by, aligned)] {
         CENSUS[i].fetch_add(n, Ordering::Relaxed);

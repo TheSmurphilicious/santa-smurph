@@ -48,7 +48,6 @@ const fn mubuf_idxen(op: u32, vdata: u8, srsrc: u8) -> [u32; 2] {
 
 const STORE_FORMAT_XYZW: u32 = 0x07;
 const STORE_FORMAT_D16_XYZW: u32 = 0x87;
-const STORE_DWORDX4: u32 = 0x1E;
 
 /// The four floats most stores below write, as their bits: the default
 /// quiet NaN, both infinities, and a NaN of another pattern (also the
@@ -180,7 +179,7 @@ fn selects(text: &str) -> Vec<(&str, &str, &str)> {
 }
 
 /// The condition of the one select of `text` whose operands `pick` takes.
-fn select_of<'t>(text: &'t str, pick: impl Fn(&str, &str) -> bool) -> &'t str {
+fn select_of(text: &str, pick: impl Fn(&str, &str) -> bool) -> &str {
     let found: Vec<&str> = selects(text)
         .into_iter()
         .filter(|s| pick(s.1, s.2))

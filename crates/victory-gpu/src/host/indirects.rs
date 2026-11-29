@@ -11,6 +11,8 @@
 //! has before it. Nothing is kept without device-removed data.
 //! `VICTORY_D3D12_DRED=faults` and no data at all: nothing is noted.
 
+#![cfg_attr(not(feature = "diagnostics"), allow(dead_code))] // kept for diagnostics builds' device-removed report
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
