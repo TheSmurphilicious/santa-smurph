@@ -51,7 +51,7 @@ runs rough while the pipelines are made (step 5); after a short "soak" it settle
 
 **What this line works on.** Frame time, hitches, and the RAM / VRAM use of the layer
 on the PC below, without DLSS, frame generation or ray tracing, with the title's own
-30-fps cap kept (see [Why the 30-fps cap stays](#why-the-30-fps-cap-stays)). Picture bugs
+frame cap set to 60 (see [The cap is 60](#the-cap-is-60)). Picture bugs
 are taken when a measured, switch-guarded change fixes one at no frame cost (so far: the
 black sun, the intro cutscene's wrong face, the violet plants and curtains, the open-water
 rectangles, the indoor light's stand-in) and otherwise go on the [Bounties](#bounties)
@@ -125,7 +125,7 @@ gains were measured separately and do not simply add up):
 | `VICTORY_WAVE_WIDE=last` | wave64 compute programs the card refuses take a two-half wave-wide form, last of all; part of the shader cache's key | 4 of 6 refused programs translate: fewer flat green vehicles; two remain | `=0`, then step 4 again |
 | `VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14` | two water programs do not take the wave64 form without skips: `CS_TransmissionVolumetrics_GenerateTiles` (f5d10cde) lost about 130 transmission tiles a frame in it and takes the exact local-wave form instead; `CS_TransmissionVolumetrics_Tiled` (24126c14) in its default wave-wide form (built from that base) computed zero water scattering for some waterline tiles on alternate frames and takes another wave-wide form; part of the shader cache's key | the open-water rectangles gone (replay: 538 tiles, identical in 3 runs; play 2026-11-28); the waterline flicker gone (standing 42 s: 3,515 tile flashes to 18; play 2026-11-29) | `=` (empty), then step 4 again |
 | `VICTORY_AMBIENT_SPECULAR=1`, `VICTORY_AMBIENT_DEPTH_CHECK=1` | the indoor diffuse light's stand-in: reflections without rays after the miss program, and no stencil plane taken as its depth (foxhound's fixes) | the rooms' flat, fuzzy light; no frame cost measured | `=0` each |
-| `VICTORY_FRAME_INTERVAL_MS=33.333` | the title's own 30-fps cap, kept on purpose (see [Why the 30-fps cap stays](#why-the-30-fps-cap-stays)); `=16.667` lifts it to 60 | capped: an even 33.3 ms wherever the layer is under it; uncapped: 28-60 ms swings that feel worse than the average says | `=16.667` to lift it |
+| `VICTORY_FRAME_INTERVAL_MS=16.667` | a 60-fps cap (see [The cap is 60](#the-cap-is-60)); `=33.333` is the title's own 30 | capped: an even 33.3 ms wherever the layer is under it; uncapped: 28-60 ms swings that feel worse than the average says | `=16.667` to lift it |
 | `VICTORY_TEXTURE_STAGE_MS=10`, `VICTORY_TEXTURE_CATCHUP=0`, `VICTORY_LINE_EARLY=1`, `VICTORY_SPLIT_LOCK=1`, `VICTORY_SENDER=1`, `VICTORY_SENDER_CARD=1` | the texture side of the heap pass capped at 10 ms a frame, and a thread of ours sends while the next submission is prepared | frames over 70 ms in the intro cutscene -17 %, over 100 ms -30 % | `=250`, `=1`, `=0`, `=0`, `=0`, `=0` |
 | `VICTORY_RESIDENCY_BATCH=1` | new copies of title buffers made resident in one call per batch | frames over 70 ms -17 %, the world-start pass 2.8-3.2 -> 1.9-2.3 s | `=0` |
 | `VICTORY_LIMITED_RAM=1`, `VICTORY_SCRATCH_SPARE_MB=512`, `VICTORY_POOL_SPARE=16`, `VICTORY_RIPE_BLOCKS=4`, `VICTORY_STAGING_KEPT=3`, `VICTORY_READBACK_RING=1`, `VICTORY_STAGING_CAP_OWN=1` | the memory settings: the 32 GiB profile on any machine, fewer idle pool and staging blocks, pooled read-back buffers | private 31 -> 26-27 GB steady, peaks under 29.5 GB; frame the same | see the switch table below |
@@ -289,24 +289,22 @@ launcher's settings, on a warm cache (quick start, step 5):
 | Open-world walk, 7-10k draws | 55-60 ms |
 | For comparison: codec-d's launcher set alone (release, 2026-11-26) | heavy views 84-93 ms (~11 fps), calm 53-60 ms |
 
-## Why the 30-fps cap stays
+## The cap is 60
 
-The launcher leaves the title's own 30-fps cap on (`VICTORY_FRAME_INTERVAL_MS=33.333`),
-although the layer can lift it (`=16.667` for 60). Three reasons:
+The launcher sets the title's frame cap to 60 (`VICTORY_FRAME_INTERVAL_MS=16.667`; the
+title's own is 30). The layer patches the title's reading of its rate at three sites; no
+picture fault or guard line came of it in testing (2026-11-29). What you get today:
 
-- The frame time of this layer moves with the scene: 28 ms in a light view, 45-60 ms in a
-  busy street. Under the cap every frame the layer finishes in time lands at an even
-  33.3 ms, and only the heavy stretches show. Uncapped, the same session swings between
-  28 and 60 ms from one second to the next; the average is no worse, the feel is much
-  worse (tested 2026-11-27: the capped build was described as crisp, the uncapped one as
-  unstable, with the same switches).
-- Every measurement in this line's notes and tables was taken under the cap, so the
-  cap is what makes them comparable from one build to the next.
-- The goal of this line is a steady frame under 33 ms in heavy views. When the layer
-  gets there, lifting the cap is one variable; until then it only exposes the swings.
+- Light views run above 30 fps (the menu holds 60; a sparse street 33-38 fps).
+- Busy streets are what they were: 45-60 ms a frame, 17-22 fps, with the frame moving as
+  the scene does. That swing is the thing being worked on now (the town hitching: see the
+  bounty board); the cap no longer hides it.
+- The notes and tables below that say "capped" were measured under the 30 cap; standing
+  frame times compare the same, the fps figures do not.
 
-To try 60 anyway: `$env:VICTORY_FRAME_INTERVAL_MS = '16.667'` before the launcher.
-Light views then run above 30 fps; heavy views are what they were.
+To go back to the title's own 30: `$env:VICTORY_FRAME_INTERVAL_MS = '33.333'` before the
+launcher (an even 33.3 ms wherever the layer is under it; 2026-11-27's testers found that
+steadier when the heavy views were worse than they are now).
 
 ## What is known to be wrong
 
@@ -453,7 +451,7 @@ are in [docs/findings-5060ti.md](docs/findings-5060ti.md) and in each switch's c
 | `VICTORY_SENDER_CARD=1` | off (launcher) | -1.6 ms (needs `SENDER`) | the card copies done on the sender |
 | `VICTORY_THIN_HOLD=0` | (hold on) | - | turns the crash fix off: written-down lists hold no pipeline references |
 | `VICTORY_WAVE_WIDE=last` | off (launcher) | 4 of the 6 refused wave64 compute programs translate (flat green vehicles fewer); no device loss in 7 boots; no frame cost measured | wave64 programs the 32-lane host refuses take the wave-wide form last; part of the shader cache's key |
-| `VICTORY_FRAME_INTERVAL_MS=<ms>` (`VICTORY_TITLE_FPS`: the rate given to the title, by default the interval's; `off` leaves the title alone) | off (launcher: 33.333, the title's own cap) | 16.667: above 30 fps in light views, no cost in average frame time, worse pacing (see Why the 30-fps cap stays) | the title's own 30-fps cap patched (from codec-d's release 30e54b4); for when a frame is under 33 ms |
+| `VICTORY_FRAME_INTERVAL_MS=<ms>` (`VICTORY_TITLE_FPS`: the rate given to the title, by default the interval's; `off` leaves the title alone) | off (launcher: 16.667, a 60 cap; the title's own is 30) | 16.667: above 30 fps in light views, no cost in average frame time, worse pacing (see Why the 30-fps cap stays) | the title's own 30-fps cap patched (from codec-d's release 30e54b4); for when a frame is under 33 ms |
 | `VICTORY_E5_TARGETS=r11g11b10` | off | +3 ms | R11G11B10_FLOAT in place of R16G16B16A16_FLOAT for the title's R9G9B9E5 targets (from codec-d's release 30e54b4); the candidate for the black-skin flicker |
 | `VICTORY_LOOKUP_BATCH=1` | off | the world-start pass 3.3 -> 2.0 s, but shadow flicker after the start | buffer copies for the heap's views made outside the lock, made resident in batches |
 | `VICTORY_LIMITED_RAM=1` | launcher | with the rows below: private 31 -> 26-27 GB steady, peaks under 29.5 GB; frame the same | the "32 GiB of RAM or less" settings on any machine (scratch spare, staging 128 MB a frame, idle timers 10 s, bury lag 16) |

@@ -158,9 +158,9 @@ rem The indoor diffuse light's stand-in (foxhound's reflections stand-in and dep
 rem fuzzy light. Off: VICTORY_AMBIENT_SPECULAR=0 VICTORY_AMBIENT_DEPTH_CHECK=0
 if not defined VICTORY_AMBIENT_SPECULAR set "VICTORY_AMBIENT_SPECULAR=1"
 if not defined VICTORY_AMBIENT_DEPTH_CHECK set "VICTORY_AMBIENT_DEPTH_CHECK=1"
-rem The title's own 30-fps cap, kept on purpose (README: Why the 30-fps cap stays): an even 33.3 ms where the layer
-rem is under it; uncapped the frame swings 28-60 ms and feels worse. To lift it: VICTORY_FRAME_INTERVAL_MS=16.667
-if not defined VICTORY_FRAME_INTERVAL_MS set "VICTORY_FRAME_INTERVAL_MS=33.333"
+rem The frame cap: 60 (README: The cap is 60). Light views run above 30 fps; busy streets stay 45-60 ms a frame and
+rem that swing is what is being worked on. The title's own 30 (an even 33.3 ms): VICTORY_FRAME_INTERVAL_MS=33.333
+if not defined VICTORY_FRAME_INTERVAL_MS set "VICTORY_FRAME_INTERVAL_MS=16.667"
 rem Keyboard and mouse drive a pad of their own, added to any connected pad; keys in keys.txt in the
 rem data folder (%LOCALAPPDATA%\victory\data). Off: VICTORY_KBM=0
 if not defined VICTORY_KBM set "VICTORY_KBM=0"
