@@ -13,7 +13,6 @@ author under **Hunters** on the board and in the README's credits.
 | 11 | **Stutter at the island after the boat** | **The first bounty now (seen in play, 2026-11-29).** After the boat ride, arriving at the island, the frame rate falls into a spell of stutter for a stretch, with the launcher's set and a warm cache. It is the worst case of #7 and is called out on its own because it sits in normal play, not on a bench. Likely the island's textures and decoration bakes streaming in at once; the log's hitch lines over that stretch are the measure. |
 | 2 | **Wrong skin texture for a whole scene** | A character's face and neck covered in a striped, wood-grain-like pattern or in coloured noise for a whole scene, the hair and clothes right. Seen again 2026-11-29 in the cell cutscene with the launcher's set, on a cold pipeline cache right after a driver reinstall. Two causes of the same look are fixed already (`VICTORY_BAKE_ROOM`, `VICTORY_HELD_LEVELS_TILED`); this one is open. If it keeps showing on a warm cache it is worked on right after #11. |
 | 1 | **One-frame black skin** | Skin goes black with the tattoos still on it, one frame, 0-6 times per ten minutes outdoors. A texture slot shown on its stand-in while an upload runs; the diagnostics that catch it are in the tree (`VICTORY_FLASH_TRIGGER`, `VICTORY_FLASH_SLOTS`). `VICTORY_E5_TARGETS` is not the cause. |
-| 10 | **Grey or cyan tiles on water at the shore** | The open-water rectangles are fixed (`VICTORY_WAVE_SKIPS_OFF=f5d10cde`, launcher). What is left: 16x16-pixel tiles at the islands' waterline where rock lies under the surface. Suspects: the tiled lighting classes and the screen probes. |
 | 3 | **Textures shown stale or late** | A texture changes after its upload and the old one shows for a while; pop-in after scene cuts. |
 | 5 | **Flat bright-green vehicles** | Two wave64 compute shaders without a wave32 form; their draws are dropped (`VICTORY_WAVE_WIDE=last` took four of the six). |
 | 4 | **Faces that do not move** | Lips and faces still in cutscenes where they should animate. |
@@ -28,7 +27,12 @@ The people whose fixes to the board were sent in, tested, merged and confirmed i
 Name, bounty, what they fixed; the row also goes on [BOUNTIES.md](BOUNTIES.md) and the
 fix's switch is named in the switch table.
 
-- (none yet: the board is new)
+- Bounty **#10, grey or cyan tiles on water at the shore**: fixed by the maintainer, 2026-11-29. Two water
+  programs took a wrong wave64 form: `CS_TransmissionVolumetrics_GenerateTiles` (open water, 11-28) and
+  `CS_TransmissionVolumetrics_Tiled` (the waterline, 11-29: its default wave-wide form gave zero water
+  scattering for some tiles on alternate frames). Launcher: `VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14`.
+  Confirmed in play. **Updating from an earlier copy: run `Prebuild-Shaders.cmd` again** (the value is in
+  the shader cache's key).
 
 **How pull requests are handled.** They are read, built in their own worktree and tested
 on this PC by the maintainer with [Claude Code](https://claude.com/claude-code), under the
@@ -119,7 +123,7 @@ gains were measured separately and do not simply add up):
 | `VICTORY_ACTIVATE_RAYS=1` | the screen probes' ray-activation program is made again without a ray-tracing structure (it was left out, so the probes' memory was never written) | violet curtains, plants and trees gone (pair 2026-11-28); no cost measurable | `=0` |
 | `VICTORY_LOOKUP_UNLOCKED=1` | the host's copies of title buffers are made outside the buffer lock | the world-load freeze halves (two pairs 2026-11-28) | `=0` |
 | `VICTORY_WAVE_WIDE=last` | wave64 compute programs the card refuses take a two-half wave-wide form, last of all; part of the shader cache's key | 4 of 6 refused programs translate: fewer flat green vehicles; two remain | `=0`, then step 4 again |
-| `VICTORY_WAVE_SKIPS_OFF=f5d10cde` | the water's `CS_TransmissionVolumetrics_GenerateTiles` (container digest f5d10cde) does not take the wave64 form without skips, which lost about 130 transmission tiles a frame (a different set each frame); it takes the exact local-wave form; part of the shader cache's key | the open-water grey/cyan rectangles gone (frame replay: 538 tiles, identical in 3 runs; confirmed in play 2026-11-28) | `=` (empty), then step 4 again |
+| `VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14` | two water programs do not take the wave64 form without skips: `CS_TransmissionVolumetrics_GenerateTiles` (f5d10cde) lost about 130 transmission tiles a frame in it and takes the exact local-wave form instead; `CS_TransmissionVolumetrics_Tiled` (24126c14) in its default wave-wide form (built from that base) computed zero water scattering for some waterline tiles on alternate frames and takes another wave-wide form; part of the shader cache's key | the open-water rectangles gone (replay: 538 tiles, identical in 3 runs; play 2026-11-28); the waterline flicker gone (standing 42 s: 3,515 tile flashes to 18; play 2026-11-29) | `=` (empty), then step 4 again |
 | `VICTORY_AMBIENT_SPECULAR=1`, `VICTORY_AMBIENT_DEPTH_CHECK=1` | the indoor diffuse light's stand-in: reflections without rays after the miss program, and no stencil plane taken as its depth (foxhound's fixes) | the rooms' flat, fuzzy light; no frame cost measured | `=0` each |
 | `VICTORY_FRAME_INTERVAL_MS=33.333` | the title's own 30-fps cap, kept on purpose (see [Why the 30-fps cap stays](#why-the-30-fps-cap-stays)); `=16.667` lifts it to 60 | capped: an even 33.3 ms wherever the layer is under it; uncapped: 28-60 ms swings that feel worse than the average says | `=16.667` to lift it |
 | `VICTORY_TEXTURE_STAGE_MS=10`, `VICTORY_TEXTURE_CATCHUP=0`, `VICTORY_LINE_EARLY=1`, `VICTORY_SPLIT_LOCK=1`, `VICTORY_SENDER=1`, `VICTORY_SENDER_CARD=1` | the texture side of the heap pass capped at 10 ms a frame, and a thread of ours sends while the next submission is prepared | frames over 70 ms in the intro cutscene -17 %, over 100 ms -30 % | `=250`, `=1`, `=0`, `=0`, `=0`, `=0` |
@@ -319,8 +323,6 @@ The open bugs are the [Bounties](#bounties) board; fixes for them are wanted (se
 - **A rare one-frame flicker**: black on skin a few times in ten minutes outdoors, or grey on
   other materials (the cell's dirty window glass, a phone): a texture slot shown on its
   stand-in while a new texture's upload runs ([BOUNTIES.md](BOUNTIES.md) #1).
-- **Grey or cyan tiles flickering on water at the islands' waterline** ([BOUNTIES.md](BOUNTIES.md)
-  #10); the open-water rectangles are fixed (`VICTORY_WAVE_SKIPS_OFF=f5d10cde`, launcher).
 - **A 1-2 s stall at every world start and save load**, and the biggest hitches in the
   first 20 s after a load ([BOUNTIES.md](BOUNTIES.md) #7, #8).
 - **Flat bright-green vehicles**, a few (two wave64 compute shaders without a wave32 form;
@@ -515,7 +517,7 @@ are in [docs/findings-5060ti.md](docs/findings-5060ti.md) and in each switch's c
 | `VICTORY_LIBRARY_SAMPLER_ORDER=1` | off: harmful as written | a second run still remade every pipeline with static samplers | the static samplers of earlier runs made first, in one kept order, and the library's names say where a pipeline's samplers sit in it |
 | `VICTORY_EMPTY_RAYS=1` | off (a diagnostic; part of the shader cache's key) | the water rectangles unchanged: rays are not their cause | every ray-tracing node test answers as for an empty structure, so every ray misses |
 | `VICTORY_WAVE_LOCAL_OFF=<digest prefixes>` (`VICTORY_WAVE_WHY=1` prints each program's digest) | unset (a diagnostic; part of the shader cache's key) | the water rectangles unchanged for the water's tile programs | the named programs do not take the local-wave forms of the wave64 lowering |
-| `VICTORY_WAVE_SKIPS_OFF=<digest prefixes>` (`VICTORY_WAVE_WHY=1` prints each program's digest) | unset in the code; `f5d10cde` in the launcher (part of the shader cache's key) | the open-water rectangles gone with `f5d10cde` | the named programs do not take the wave64 forms without skips (plain or deep), here or as bases of the last resort; they take the other forms or are refused |
+| `VICTORY_WAVE_SKIPS_OFF=<digest prefixes>` (`VICTORY_WAVE_WHY=1` prints each program's digest) | unset in the code; `f5d10cde,24126c14` in the launcher (part of the shader cache's key) | the open-water rectangles gone with `f5d10cde`, the waterline flicker with `24126c14` | the named programs do not take the wave64 forms without skips (plain or deep), here or as bases of the last resort; they take the other forms or are refused |
 | `VICTORY_PASS_CENSUS=1` | off (diagnostics builds) | - | every 60 frames, the draws and dispatches by pipeline and by what they draw into: which passes the picture could do without |
 | `VICTORY_SLOW_LIST_MS=<ms>` | off (diagnostics builds) | - | a title list whose translation took that long is logged with where its thread's time went |
 | `VICTORY_JOIN_LOG=1` | off (diagnostics builds) | - | a "joins of submissions" line: where each join of submissions ended, and why |

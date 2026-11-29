@@ -109,8 +109,11 @@ rem green vehicles). Part of the shader cache's key too. Off: VICTORY_WAVE_WIDE=
 if not defined VICTORY_WAVE_WIDE set "VICTORY_WAVE_WIDE=last"
 rem 2026-11-28: the open-water flicker (grey/cyan rectangles) fixed: one water program (container digest f5d10cde) no longer
 rem takes the wave64 form without skips, which lost about 130 transmission tiles a frame. Part of the shader cache's key.
+rem 2026-11-29: the near-shore flicker (dark 16-px tiles at the islands' waterlines) fixed too: the water's volumetric
+rem transmission program (container digest 24126c14) takes another wave-wide form; its default one gave zero water
+rem scattering for some waterline tiles on alternate frames. Part of the shader cache's key: Prebuild-Shaders.cmd again.
 rem Off: set VICTORY_WAVE_SKIPS_OFF= (empty), then Prebuild-Shaders.cmd again
-if not defined VICTORY_WAVE_SKIPS_OFF set "VICTORY_WAVE_SKIPS_OFF=f5d10cde"
+if not defined VICTORY_WAVE_SKIPS_OFF set "VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14"
 rem 2026-11-28: a shared pool of command allocators for the host lists (about 50 instead of one per list, 3,500-4,000 kept at their
 rem high-water mark): private memory -1.4 to -1.9 GB in two pairs, a 620-s soak clean. Off: VICTORY_SHARED_ALLOCATORS=0
 if not defined VICTORY_SHARED_ALLOCATORS set "VICTORY_SHARED_ALLOCATORS=1"
@@ -124,6 +127,7 @@ rem A live hardware line at the top-left (for videos): your VICTORY_OVERLAY_TEXT
 rem machine, then fps/ms, RAM, VRAM, CPU and the layer's own GPU-busy estimate, see-through letters. Off: VICTORY_OVERLAY_STATS=0
 rem (VICTORY_OVERLAY_BOX=1 puts a black box behind the letters).
 if not defined VICTORY_OVERLAY_STATS set "VICTORY_OVERLAY_STATS=1"
+
 rem 2026-11-29: the overlay RAM figure is the working set (what the PC holds now), not the committed bytes, which carry the
 rem driver mirror of the card heaps and read 21-28 GB where 18-19 GB are in memory. As before: VICTORY_OVERLAY_RAM=commit
 if not defined VICTORY_OVERLAY_RAM set "VICTORY_OVERLAY_RAM=resident"

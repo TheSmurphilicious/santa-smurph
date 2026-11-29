@@ -20,7 +20,6 @@ bounty are still read, but the board is where the testing time goes first.
 | 7 | **Tear flicker and hitch spells** | Stretches of uneven frame pacing, a visible tear | The first minutes on a fresh cache; long drives | A before/after pair of runs shows fewer hitches over 40-140 s, and the picture clean |
 | 8 | **The 1-2 s stall at world start and save load** | The game freezes briefly at every world start | Load any save | The stall gone, measured on the log's hitch lines (`VICTORY_LOOKUP_UNLOCKED=1`, launcher since 2026-11-28, halved it: the rest is the first heap pass's ~4,300 buffer copies and the decoration bakes) |
 | 9 | **A rare crash when the window is closed** | The process faults on close | Close the window repeatedly after play | Ten closes without a crash log |
-| 10 | **Grey or cyan tiles on water near the shore** | Flat grey or cyan 16x16-pixel tiles (of the 1280x720 internal picture) flickering on water at the islands' waterline, where rock sits under the water surface | Any late-game save looking over the sea at an island, 60 s in. The OPEN-WATER rectangles are FIXED (2026-11-28, `VICTORY_WAVE_SKIPS_OFF=f5d10cde`: `water_shading:CS_TransmissionVolumetrics_GenerateTiles` lost transmission tiles in the wave64 form without skips; found with `victory replay --diverge`). Suspects for the rest: the per-tile lighting classes (`tiled_lighting`) and the screen probes, both on 16-px grids. Cleared: the water mesh and patch culling, rays, the water tile-list lowering, `CS_Classification_Water`, `CS_MaterialTilesInitial`, refresh pieces, indirect batching | No grey or cyan tiles at the shore over a 60-s look from the same save, and no frame-time cost |
 
 Bounties are retired when their fix is merged and confirmed in play; the row moves to
 the Hunters list with the fix's switch name.
@@ -29,4 +28,9 @@ the Hunters list with the fix's switch name.
 
 Fixes that were sent in, tested, merged and confirmed. Name, bounty, what they fixed.
 
-- (none yet)
+- **#10 Grey or cyan tiles on water near the shore**: the maintainer, 2026-11-29. `water_shading:CS_TransmissionVolumetrics_Tiled`
+  (container digest 24126c14), in the last-resort wave-wide form built from the 'without skips' base, computed zero water
+  scattering for some waterline tiles on alternate frames; `CS_Transmission` wrote 0 and the submerged rock showed unlit as
+  dark 16-px blocks. Found with a 2-frame capture and `victory replay --pixel`; fixed with `VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14`
+  (launcher; 3,515 tile flashes to 18 over a 42-s standing look, none in a camera sweep). The open-water half was
+  `CS_TransmissionVolumetrics_GenerateTiles` (f5d10cde, 2026-11-28). Confirmed in play 2026-11-29.
