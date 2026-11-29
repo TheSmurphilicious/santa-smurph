@@ -226,8 +226,13 @@ impl Overlay {
     pub(super) fn new(host: &Host) -> Option<Overlay> {
         let text = std::env::var_os("VICTORY_OVERLAY_TEXT").filter(|t| !t.is_empty());
         if crate::switch::on("VICTORY_OVERLAY_STATS") {
-            let made = text.is_none();
+            // `VICTORY_OVERLAY_HW=0`: no hardware text at all, the numbers
+            // alone (the user's ask, 2026-11-29); unset, as before: the text
+            // given, or the machine's own description.
+            let hardware = std::env::var_os("VICTORY_OVERLAY_HW").is_none_or(|v| v != "0");
+            let made = text.is_none() && hardware;
             let text = match &text {
+                _ if !hardware => Vec::new(),
                 Some(text) => shown(&text.to_string_lossy(), LONGEST - NUMBERS),
                 None => shown(&machine(host), LONGEST - NUMBERS),
             };
