@@ -240,6 +240,33 @@ fn local_off_for(c: &Container) -> bool {
     off
 }
 
+/// `VICTORY_WAVE_SKIPS_OFF=<prefixes>`: the forms without skips ([`ir::without_skips`], plain
+/// and deep) are not tried for the programs whose container digest (hex) starts with one of
+/// the comma-separated prefixes, here or as a base of the last resort: they take the other
+/// forms, or are refused. For trying one program's other form in a run without changing
+/// every other program's. Unset: no program. Part of the translation: the shader cache keys
+/// on it.
+fn skips_off_for(c: &Container) -> bool {
+    static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        std::env::var("VICTORY_WAVE_SKIPS_OFF")
+            .unwrap_or_default()
+            .split(',')
+            .map(|p| p.trim().to_ascii_lowercase())
+            .filter(|p| !p.is_empty())
+            .collect()
+    });
+    if list.is_empty() {
+        return false;
+    }
+    let hex: String = c.digest.iter().map(|b| format!("{b:02x}")).collect();
+    let off = list.iter().any(|p| hex.starts_with(p.as_str()));
+    if std::env::var_os("VICTORY_WAVE_WHY").is_some() {
+        eprintln!("WAVE64-DIGEST {hex} skips {}", if off { "off" } else { "on" });
+    }
+    off
+}
+
 pub fn empty_rays() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("VICTORY_EMPTY_RAYS").is_some_and(|v| v == "1"))
@@ -518,9 +545,10 @@ pub fn emit(
     let why = std::env::var_os("VICTORY_WAVE_WHY").is_some();
     let form = |f: Option<ir::Program>| f.filter(|f| structure::structure(f).is_ok());
     let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
+    let skips_on = !skips_off_for(c);
     let bases = [
-        if deep_on { form(ir::without_skips(p, true)) } else { None },
-        form(ir::without_skips(p, false)),
+        if deep_on && skips_on { form(ir::without_skips(p, true)) } else { None },
+        if skips_on { form(ir::without_skips(p, false)) } else { None },
         form(ir::without_early_outs(p)),
         Some(p.clone()),
     ];
@@ -637,9 +665,10 @@ fn emit_forms(
             };
             Some((p, st, io, res))
         };
+        let skips_on = !skips_off_for(c);
         let forms = [
             ("without early-outs", form("without early-outs", ir::without_early_outs(p))),
-            ("without skips", form("without skips", ir::without_skips(p, false))),
+            ("without skips", if skips_on { form("without skips", ir::without_skips(p, false)) } else { None }),
         ];
         for (name, f) in &forms {
             if let Some((p, st, io, res)) = f {
@@ -684,7 +713,11 @@ fn emit_forms(
                 // lane runs, where the two host waves can exchange.
                 // (`VICTORY_WAVE_DEEP_SKIPS=0` and `VICTORY_WAVE_WIDE=0` turn the two off.)
                 let deep_on = std::env::var_os("VICTORY_WAVE_DEEP_SKIPS").is_none_or(|v| v != "0");
-                let deep = if deep_on { form("without skips, scalars followed", ir::without_skips(p, true)) } else { None };
+                let deep = if deep_on && skips_on {
+                    form("without skips, scalars followed", ir::without_skips(p, true))
+                } else {
+                    None
+                };
                 if let Some((p, st, io, res)) = &deep {
                     let again = emit_program(c, native, p, st, io, res);
                     report("without skips, scalars followed", &again);

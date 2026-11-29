@@ -79,6 +79,7 @@ fn build() -> [u8; 32] {
             "VICTORY_CB_BIAS",
             "VICTORY_EMPTY_RAYS",
             "VICTORY_WAVE_LOCAL_OFF",
+            "VICTORY_WAVE_SKIPS_OFF",
         ] {
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');

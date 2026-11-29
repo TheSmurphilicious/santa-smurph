@@ -465,8 +465,12 @@ fn retranslate(folder: &std::path::Path, into: &std::path::Path, view_limit: u32
         }
     }
     println!("{} containers not found", missing.len());
-    victory_shader::emit::set_host_max_wave(64);
-    victory_shader::emit::set_host_rdna(true);
+    // `VICTORY_HOST_WAVE=32`: as for a host of 32-lane waves (NVIDIA), as `translate` takes
+    // it; the console's wave64 programs then get the lowering such a host's run gives them.
+    // Unset: 64 lanes on RDNA, as before.
+    let wave = std::env::var("VICTORY_HOST_WAVE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+    victory_shader::emit::set_host_max_wave(wave);
+    victory_shader::emit::set_host_rdna(wave == 64);
     victory_shader::emit::set_view_heap_limit(view_limit);
     victory_shader::emit::set_raw_views(raw_views);
     let all: Vec<_> = wanted.iter().collect();

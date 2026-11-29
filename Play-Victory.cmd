@@ -107,6 +107,10 @@ if not defined VICTORY_NAN_GUARD set "VICTORY_NAN_GUARD=1"
 rem Wave64 compute programs the card refuses take the wave-wide form last (4 of 6 refused programs translate: fewer flat
 rem green vehicles). Part of the shader cache's key too. Off: VICTORY_WAVE_WIDE=0 (then Prebuild-Shaders.cmd again)
 if not defined VICTORY_WAVE_WIDE set "VICTORY_WAVE_WIDE=last"
+rem 2026-11-28: the open-water flicker (grey/cyan rectangles) fixed: one water program (container digest f5d10cde) no longer
+rem takes the wave64 form without skips, which lost about 130 transmission tiles a frame. Part of the shader cache's key.
+rem Off: set VICTORY_WAVE_SKIPS_OFF= (empty), then Prebuild-Shaders.cmd again
+if not defined VICTORY_WAVE_SKIPS_OFF set "VICTORY_WAVE_SKIPS_OFF=f5d10cde"
 rem 2026-11-28: a shared pool of command allocators for the host lists (about 50 instead of one per list, 3,500-4,000 kept at their
 rem high-water mark): private memory -1.4 to -1.9 GB in two pairs, a 620-s soak clean. Off: VICTORY_SHARED_ALLOCATORS=0
 if not defined VICTORY_SHARED_ALLOCATORS set "VICTORY_SHARED_ALLOCATORS=1"
