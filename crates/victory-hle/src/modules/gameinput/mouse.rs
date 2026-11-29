@@ -5,7 +5,8 @@
 //! gives it back.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Virtual keys of the mouse's buttons.
@@ -29,6 +30,26 @@ pub(super) struct Mouse {
 /// The title's window has the mouse.
 pub(crate) static TAKEN: AtomicBool = AtomicBool::new(false);
 
+/// When the title last looked at the stand-in pad in a new frame
+/// (microseconds on the hub's clock; 0 = not yet). Read only under
+/// [`exact`].
+static LAST_LOOK: AtomicU64 = AtomicU64::new(0);
+
+/// `VICTORY_MOUSE_EXACT=1` (ours; read once; unset = the window, as before):
+/// the stick is the speed of all motion made since the title's last look in
+/// a new frame, over the time since that look, so each frame turns by the
+/// motion made during the one before it, none counted twice and none
+/// dropped. The window follows an average of the frame time, so after a long
+/// frame it counts the same motion again for several frames (the view keeps
+/// turning after the hand stops) and during one it keeps only the last
+/// window's motion. Motion past full deflection is carried into the next
+/// frames, at most [`CARRY_MAX`]'s worth.
+fn exact() -> bool {
+    static EXACT: LazyLock<bool> =
+        LazyLock::new(|| std::env::var_os("VICTORY_MOUSE_EXACT").is_some_and(|v| v == "1"));
+    *EXACT
+}
+
 /// The title's window has the mouse, so it shows no cursor.
 pub(crate) fn taken() -> bool {
     TAKEN.load(Ordering::Relaxed)
@@ -39,6 +60,11 @@ const FULL_SPEED: f32 = 2000.0;
 /// Titles ignore a stick this close to its centre (XInput's value for the
 /// right stick), so the slowest motion starts here.
 const DEAD_ZONE: f32 = 8689.0 / 32767.0;
+/// Under [`exact`]: the shortest time a speed is taken over (just after a
+/// look, the time since it is too short to mean anything).
+const SHORTEST_GATHER: u64 = 4_000;
+/// Under [`exact`]: at most this long of full deflection is carried.
+const CARRY_MAX: u64 = 250_000;
 
 /// Mouse motion as a stick. A mouse reports distance and a stick speed, and
 /// the title looks only once per frame: the stick is the mean speed over the
@@ -48,6 +74,16 @@ pub(super) struct Look {
     /// When (microseconds), and how far.
     moves: VecDeque<(u64, i32, i32)>,
     sensitivity: f32,
+    /// Under [`exact`]: the look the frame being gathered began at; the time
+    /// its motion counts from (the poll before that look: motion is read in
+    /// steps, and the first step after a look began before it); the motion
+    /// since then, and the motion earlier frames could not take (counts, x
+    /// right and y up); the last poll.
+    frame: Option<u64>,
+    origin: u64,
+    gathered: (f32, f32),
+    carried: (f32, f32),
+    last_poll: Option<u64>,
 }
 
 impl Look {
@@ -55,11 +91,20 @@ impl Look {
         Look {
             moves: VecDeque::new(),
             sensitivity,
+            frame: None,
+            origin: 0,
+            gathered: (0.0, 0.0),
+            carried: (0.0, 0.0),
+            last_poll: None,
         }
     }
 
     pub fn clear(&mut self) {
         self.moves.clear();
+        self.frame = None;
+        self.gathered = (0.0, 0.0);
+        self.carried = (0.0, 0.0);
+        self.last_poll = None;
     }
 
     /// Adds motion (down positive, as mice report it); the stick now.
@@ -83,6 +128,55 @@ impl Look {
         let push = DEAD_ZONE + (1.0 - DEAD_ZONE) * speed.min(1.0);
         (x / length * push, y / length * push)
     }
+
+    /// Under [`exact`]: adds the motion read since the last poll (down
+    /// positive, as mice report it); the stick now, for a title whose last
+    /// look in a new frame was at `last_look`. A new look closes the frame
+    /// gathered so far: what full deflection could not turn by over that
+    /// frame's time is carried. The speed is the motion over the time it was
+    /// made in, so the first step after a look (which began before it)
+    /// counts from the poll before the look.
+    pub fn stick_exact(&mut self, now: u64, last_look: u64, (dx, dy): (i32, i32)) -> (f32, f32) {
+        if self.frame != Some(last_look) {
+            if let Some(start) = self.frame {
+                let (x, y) = (
+                    self.gathered.0 + self.carried.0,
+                    self.gathered.1 + self.carried.1,
+                );
+                let length = x.hypot(y);
+                let room = self.full_counts(last_look.saturating_sub(start));
+                self.carried = if length > room {
+                    let keep = (length - room).min(self.full_counts(CARRY_MAX)) / length;
+                    (x * keep, y * keep)
+                } else {
+                    (0.0, 0.0)
+                };
+            }
+            self.frame = Some(last_look);
+            self.origin = self.last_poll.map_or(last_look, |p| p.min(last_look));
+            self.gathered = (0.0, 0.0);
+        }
+        self.last_poll = Some(now);
+        self.gathered.0 += dx as f32;
+        self.gathered.1 -= dy as f32;
+        let (x, y) = (
+            self.gathered.0 + self.carried.0,
+            self.gathered.1 + self.carried.1,
+        );
+        let length = x.hypot(y);
+        if length == 0.0 {
+            return (0.0, 0.0);
+        }
+        let since = now.saturating_sub(self.origin).max(SHORTEST_GATHER);
+        let speed = length / self.full_counts(since);
+        let push = DEAD_ZONE + (1.0 - DEAD_ZONE) * speed.min(1.0);
+        (x / length * push, y / length * push)
+    }
+
+    /// The counts full deflection turns by in `micros`.
+    fn full_counts(&self, micros: u64) -> f32 {
+        FULL_SPEED / self.sensitivity * micros as f32 / 1e6
+    }
 }
 
 /// How often the title looks at the stand-in pad.
@@ -101,6 +195,7 @@ impl Pace {
     pub fn look(&mut self, now: u64) {
         let Some(last) = self.last else {
             self.last = Some(now);
+            LAST_LOOK.store(now.max(1), Ordering::Relaxed);
             return;
         };
         let gap = now.saturating_sub(last);
@@ -108,6 +203,7 @@ impl Pace {
             return;
         }
         self.last = Some(now);
+        LAST_LOOK.store(now.max(1), Ordering::Relaxed);
         let gap = gap.min(Self::LONGEST);
         self.interval = if self.interval == 0 {
             gap
@@ -198,6 +294,11 @@ mod host {
                 .and_then(|s| s.trim().parse().ok())
                 .filter(|s: &f32| s.is_finite() && *s > 0.0)
                 .unwrap_or(1.0);
+            if exact() {
+                tracing::info!(
+                    "mouse: each frame turns by the motion made since the one before (VICTORY_MOUSE_EXACT=1)"
+                );
+            }
             Host {
                 look: Look::new(sensitivity),
                 capture: Capture::default(),
@@ -241,10 +342,13 @@ mod host {
             keep_inside(&area);
             listen();
             let moved = (DX.swap(0, Ordering::Relaxed), DY.swap(0, Ordering::Relaxed));
-            Mouse {
-                buttons,
-                stick: self.look.stick(now, window, moved),
-            }
+            let last_look = LAST_LOOK.load(Ordering::Relaxed);
+            let stick = if exact() && last_look != 0 {
+                self.look.stick_exact(now, last_look, moved)
+            } else {
+                self.look.stick(now, window, moved)
+            };
+            Mouse { buttons, stick }
         }
     }
 
@@ -443,6 +547,71 @@ mod tests {
         // A long stop (a loading screen) does not stretch it for good.
         pace.look(60_000_000);
         assert!(pace.interval() <= Duration::from_millis(500));
+    }
+
+    /// `VICTORY_MOUSE_EXACT=1`, steady motion: 11 counts every 11 ms (1000
+    /// a second = half of full speed), looks every 33 ms with a poll at each.
+    /// From the second frame on, every reading is half speed: the step read
+    /// at a look counts from the poll before it, so nothing is over-counted.
+    #[test]
+    fn exact_steady_motion_reads_its_own_speed() {
+        let half = DEAD_ZONE + (1.0 - DEAD_ZONE) * 0.5;
+        let mut look = Look::new(1.0);
+        for frame in 1..=4u64 {
+            let start = frame * 33_000;
+            for step in 0..3u64 {
+                let (x, y) = look.stick_exact(start + step * 11_000, start, (11, 0));
+                if frame >= 2 {
+                    assert!((x - half).abs() < 1e-4 && y == 0.0, "frame {frame} step {step}: {x}");
+                }
+            }
+        }
+    }
+
+    /// A 400-ms frame with all the motion in its first 100 ms: the reading
+    /// before the next look holds all of it (the window kept only its last
+    /// share), and the next frame turns by nothing more (the window counted
+    /// it again while it shrank back).
+    #[test]
+    fn exact_a_long_frame_drops_nothing_and_repeats_nothing() {
+        let mut look = Look::new(1.0);
+        let start = 1_000_000;
+        assert_eq!(look.stick_exact(start, start, (0, 0)), (0.0, 0.0));
+        look.stick_exact(start + 50_000, start, (50, 0));
+        look.stick_exact(start + 100_000, start, (50, 0));
+        look.stick_exact(start + 200_000, start, (0, 0));
+        let (x, _) = look.stick_exact(start + 392_000, start, (0, 0));
+        let speed = 100.0 / (FULL_SPEED * 0.392);
+        assert!((x - (DEAD_ZONE + (1.0 - DEAD_ZONE) * speed)).abs() < 1e-4, "{x}");
+        let next = start + 400_000;
+        assert_eq!(look.stick_exact(next, next, (0, 0)), (0.0, 0.0));
+        assert_eq!(look.stick_exact(next + 20_000, next, (0, 0)), (0.0, 0.0));
+    }
+
+    /// A flick past full deflection (200 counts inside a 33-ms frame, three
+    /// frames' worth at full speed): full deflection for three frames, a
+    /// small push for the remainder, then rest; nothing dropped.
+    #[test]
+    fn exact_a_flick_past_full_deflection_is_carried() {
+        let mut look = Look::new(1.0);
+        let t = 2_000_000;
+        look.stick_exact(t, t, (0, 0));
+        look.stick_exact(t + 8_000, t, (200, 0));
+        let (x, _) = look.stick_exact(t + 30_000, t, (0, 0));
+        assert!((x - 1.0).abs() < 1e-5, "{x}");
+        for n in 1..=2u64 {
+            let at = t + n * 33_000;
+            look.stick_exact(at, at, (0, 0));
+            let (x, _) = look.stick_exact(at + 30_000, at, (0, 0));
+            assert!((x - 1.0).abs() < 1e-5, "frame {n}: {x}");
+        }
+        let at = t + 3 * 33_000;
+        look.stick_exact(at, at, (0, 0));
+        let (x, _) = look.stick_exact(at + 30_000, at, (0, 0));
+        assert!(x > DEAD_ZONE && x < DEAD_ZONE + 0.05, "{x}");
+        let at = t + 4 * 33_000;
+        look.stick_exact(at, at, (0, 0));
+        assert_eq!(look.stick_exact(at + 30_000, at, (0, 0)), (0.0, 0.0));
     }
 
     #[test]
