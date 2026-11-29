@@ -96,6 +96,16 @@ pub(crate) struct Staging {
     /// ([`Staging::staged`]; [`NOT_SHORT`]: none). The next upload makes the
     /// buffer anew from it ([`staging`]).
     short: std::sync::atomic::AtomicU32,
+    /// With [`stage_held_read`], for such a texture: the level the read of
+    /// its memory starts at (`read` is the bytes up to that level's end; 0:
+    /// the whole span, as without the switch).
+    read_level: u32,
+    /// With [`stage_held_read`], for such a texture: the largest level a
+    /// view that starts at a larger level, or a neighbour that moved away,
+    /// asked the read to take in since it was made ([`upload_from`];
+    /// [`NOT_SHORT`]: none). The next upload makes the buffer anew with the
+    /// larger read ([`staging`]).
+    read_short: std::sync::atomic::AtomicU32,
     /// Recorded for a one-shot decoration bake (`BAKING`): submission-time
     /// refresh must wait for title memory to stop remapping
     /// (`title_memory_reading`) instead of taking `no_wait()` /
@@ -485,7 +495,8 @@ static STAGED: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::A
 /// whole chain, as before). Its upload names for tiles only the levels it
 /// copied ([`Staging::staged`]); a larger level a detiling finds held makes
 /// the buffer anew at the next upload ([`staging`]). The memory is still read
-/// and hashed whole, so a level the title streams in is found as before.
+/// and hashed whole, so a level the title streams in is found as before
+/// (`=2` reads less: [`stage_held_read`]).
 /// Boot 204647: 2,651 such textures, 815 MB of tiles given of the 5,367 MB
 /// their chains would take (notes/held-staging.md).
 /// shortcut: two lists that recorded uploads from an old and a new staging
@@ -505,14 +516,43 @@ fn stage_held() -> bool {
     })
 }
 
+/// Levels on demand, with [`stage_held`]: whether the memory of a texture
+/// made level by level is also read, hashed and watched only up to the
+/// levels its views may show (`VICTORY_STAGE_HELD=2`; `=1`: its whole span,
+/// as before). Those are the levels from the first one a view shows, of the
+/// ones whose bytes end before the next texture placed in its span starts
+/// ([`read_level_of`]). [`held_levels_of`] holds no other level, so no byte
+/// of the rest ever reaches a shown texel, and the title's writes to the
+/// rest (a neighbour's bytes, levels no view shows) no longer count as
+/// changes of this texture. A view that starts at a larger level, or a
+/// neighbour that moves away, makes the buffer anew at the next upload with
+/// the larger read ([`Staging::read_short`]). The slots' recheck still looks
+/// at the whole span ([`staged_memory`]). Bench boots 005001 / 234042:
+/// uploads of textures picked by index read 35.3-36.7 GB for ~20k textures
+/// made level by level against 4.4-4.7 GB for ~96k others
+/// (notes/held-staging-2.md).
+fn stage_held_read() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = stage_held() && std::env::var_os("VICTORY_STAGE_HELD").is_some_and(|v| v == "2");
+        if on {
+            tracing::info!(
+                "textures made level by level are read only up to the levels their views may show (VICTORY_STAGE_HELD=2)"
+            );
+        }
+        on
+    })
+}
+
 /// [`Staging::short`] when no level is missing.
 const NOT_SHORT: u32 = 32;
 
 /// With [`stage_held`], since the start: detilings that found a level held
 /// that their staging buffer does not have; staging buffers made anew for
-/// one.
+/// one; with [`stage_held_read`], staging buffers made anew for a larger
+/// read.
 #[cfg(feature = "diagnostics")]
-static STAGE_HELD: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static STAGE_HELD: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
 /// Whether `VICTORY_STAGE_HELD` or `VICTORY_HELD_LEVELS_TILED` is set at all
 /// (`=0` too): the memory line then also tells the staging buffers of
@@ -529,9 +569,12 @@ fn held_census() -> bool {
 
 /// With [`held_census`], since the start: uploads of textures picked by
 /// index (`draw.rs` heap pass) whose host copy is made level by level, and
-/// the bytes of title memory read for them; the same for the others.
+/// the bytes of title memory read for them; the same for the others; then
+/// for the first kind the bytes of their spans, of them those of levels no
+/// view shows, and those of levels a view shows that end past the next
+/// texture's start ([`note_span_split`]).
 #[cfg(feature = "diagnostics")]
-static PICKED: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+static PICKED: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 
 /// An upload of `resource`, a texture picked by index, read `bytes` of its
 /// title memory ([`PICKED`]).
@@ -544,6 +587,24 @@ pub(crate) fn note_picked_upload(resource: This, bytes: u64) {
     let i = if crate::resource::host_tiled(resource).is_some() { 0 } else { 2 };
     PICKED[i].fetch_add(1, Relaxed);
     PICKED[i + 1].fetch_add(bytes, Relaxed);
+}
+
+/// With [`held_census`], for a staging buffer of a texture made level by
+/// level that the pass over textures picked by index makes ([`staging`]):
+/// the bytes of its span; of them those of the levels no view shows; and
+/// those of levels a view shows whose bytes end past the next texture's
+/// start; by [`judgement_of`]'s answer `judged` ([`PICKED`]).
+/// [`stage_held_read`] reads neither of the two, so the split says on every
+/// side of a pair what it leaves out.
+#[cfg(feature = "diagnostics")]
+fn note_span_split(layout: &victory_formats::texture::Layout, [first, limit]: [u64; 2]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let span = layout.bytes_from(0);
+    let viewed = layout.bytes_from(read_level_of(layout, [first, u64::MAX]));
+    let own = layout.bytes_from(read_level_of(layout, [first, limit]));
+    PICKED[4].fetch_add(span, Relaxed);
+    PICKED[5].fetch_add(span.saturating_sub(viewed), Relaxed);
+    PICKED[6].fetch_add(viewed.saturating_sub(own), Relaxed);
 }
 
 pub(crate) fn live_staging_bytes() -> u64 {
@@ -574,10 +635,11 @@ pub(crate) fn memory() -> [u64; 3] {
 /// For the memory line: of the staging buffers their textures still have,
 /// the ones of textures made level by level (`crate::tiles`), their bytes,
 /// and the bytes of them that hold levels not held at their last detiling
-/// (zeros; all of a buffer not detiled yet); then [`STAGE_HELD`] and
-/// [`PICKED`]. Only while [`held_census`]; else nothing is walked (all 0).
+/// (zeros; all of a buffer not detiled yet); then [`STAGE_HELD`]'s first
+/// two, [`PICKED`], and [`STAGE_HELD`]'s third. Only while [`held_census`];
+/// else nothing is walked (all 0).
 #[cfg(feature = "diagnostics")]
-pub(crate) fn on_demand_memory() -> [u64; 9] {
+pub(crate) fn on_demand_memory() -> [u64; 13] {
     use std::sync::atomic::Ordering::Relaxed;
     let mut out = [
         0,
@@ -589,6 +651,10 @@ pub(crate) fn on_demand_memory() -> [u64; 9] {
         PICKED[1].load(Relaxed),
         PICKED[2].load(Relaxed),
         PICKED[3].load(Relaxed),
+        PICKED[4].load(Relaxed),
+        PICKED[5].load(Relaxed),
+        PICKED[6].load(Relaxed),
+        STAGE_HELD[2].load(Relaxed),
     ];
     if !held_census() {
         return out;
@@ -954,9 +1020,23 @@ pub(crate) fn upload_from(list: &HostList, resource: This, first: u32) {
     // level, or another texture now starts inside its span, with no byte
     // of its memory changed. The levels are judged anew: detiled again at
     // this list's submission, and uploaded by this list.
-    if staging.on_demand && staging.judgement() != staging.judged() {
-        staging.forget();
-        staging.dirty.store(true, Relaxed);
+    if staging.on_demand {
+        let judgement = staging.judgement();
+        if judgement != staging.judged() {
+            staging.forget();
+            staging.dirty.store(true, Relaxed);
+            // With `VICTORY_STAGE_HELD=2`: a view that starts at a larger
+            // level now, or a neighbour that moved away, may need bytes the
+            // read does not take. The next upload makes the buffer anew with
+            // the larger read; this one shows none of those levels (they are
+            // larger than the buffer's first: `Staging::staged`).
+            if stage_held_read() {
+                let level = read_level_of(&staging.layout, judgement);
+                if level < staging.read_level {
+                    staging.read_short.fetch_min(level, Relaxed);
+                }
+            }
+        }
     }
     // Levels on demand: the last upload left a held level without tiles
     // (the card had no room, or no heap could be had), and nothing else
@@ -1373,6 +1453,30 @@ fn held_levels_of(memory: *const u8, layout: &victory_formats::texture::Layout, 
     held
 }
 
+/// With [`stage_held_read`]: the level the read of the memory of a texture
+/// made level by level (of layout `layout`) may start at, by
+/// [`judgement_of`]'s answer `[first, limit]`. That is the first level a view
+/// shows, or the largest level whose bytes end at or before the next
+/// texture's start where that one is smaller (an end as [`held_levels_of`]
+/// takes it). [`held_levels_of`] holds no level larger than it, so no byte of
+/// those is ever shown. The smaller levels lie first in the console layout,
+/// so the read is the bytes from the texture's start to this level's end
+/// (`Layout::bytes_from`). 0 (the whole span) where the levels cannot be
+/// told.
+fn read_level_of(layout: &victory_formats::texture::Layout, [first, limit]: [u64; 2]) -> u32 {
+    let mips = &layout.mips;
+    if layout.slices != 1 || mips.is_empty() || mips.len() > 32 {
+        return 0;
+    }
+    let tail = (layout.first_tail_mip as usize).min(mips.len());
+    // The levels that end before `limit` are the smallest ones; with none
+    // of the others, the first block's (held together or not at all).
+    let own = (0..tail)
+        .find(|&level| (if level == 0 { layout.slice_size } else { mips[level - 1].offset }) <= limit)
+        .unwrap_or(tail) as u64;
+    crate::resource::read_from(layout, own.max(first).min(mips.len() as u64 - 1) as u32)
+}
+
 impl Staging {
     /// [`judgement_of`] this texture.
     fn judgement(&self) -> [u64; 2] {
@@ -1764,11 +1868,16 @@ pub(crate) fn unstage(resource: This) {
     }
 }
 
-/// Where a staged title texture's memory is: address and bytes.
+/// Where a staged title texture's memory is, for the slots' recheck
+/// (`draw.rs`): address and bytes. With [`stage_held_read`] still the whole
+/// span, as `=1` read it: a level that becomes the texture's own when the
+/// next texture moves away is written there with no view changing, and only
+/// the recheck sees that (the upload it brings reads the larger part).
 pub(crate) fn staged_memory(resource: This) -> Option<(u64, u64)> {
     let map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
-    let (at, len) = map.as_ref()?.get(&(resource as usize))?.memory();
-    Some((at as u64, len as u64))
+    let s = map.as_ref()?.get(&(resource as usize))?;
+    let len = if s.read_level != 0 { s.layout.bytes_from(s.level0) as usize } else { s.read };
+    Some((s.memory as u64, len as u64))
 }
 
 /// A fingerprint of the title memory `[at, at + len)`, never 0: of all of
@@ -2083,19 +2192,23 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     let tiled = crate::resource::host_tiled(resource);
     let on_demand = tiled.is_some();
     // Made level by level, with `VICTORY_STAGE_HELD=1`: the buffer there is
-    // kept unless a detiling found a larger level held than it has; else the
+    // kept unless a detiling found a larger level held than it has (or, with
+    // `=2`, its read must take in more: [`Staging::read_short`]); else the
     // level a new one starts at, asked before the table is locked (as the
     // views and the mapping are asked at a detiling, [`held_start`]).
+    let nothing_short = |s: &Arc<Staging>| {
+        use std::sync::atomic::Ordering::Relaxed;
+        s.short.load(Relaxed) == NOT_SHORT && s.read_short.load(Relaxed) == NOT_SHORT
+    };
     let held_from = if on_demand && stage_held() {
         let short = {
             let map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
             match map.as_ref().and_then(|map| map.get(&(resource as usize))) {
                 Some(s) if s.serial == copy.serial => {
-                    let short = s.short.load(std::sync::atomic::Ordering::Relaxed);
-                    if short == NOT_SHORT {
+                    if nothing_short(s) {
                         return Some(s.clone());
                     }
-                    short
+                    s.short.load(std::sync::atomic::Ordering::Relaxed)
                 }
                 _ => NOT_SHORT,
             }
@@ -2106,7 +2219,7 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     };
     let keep = |s: &Arc<Staging>| match held_from {
         // (One another thread made meanwhile, from that level or a larger.)
-        Some(from) => s.short.load(std::sync::atomic::Ordering::Relaxed) == NOT_SHORT && s.first <= from,
+        Some(from) => nothing_short(s) && s.first <= from,
         None => s.first <= first.max(copy.base),
     };
     let mut map = STAGING.lock().unwrap_or_else(|e| e.into_inner());
@@ -2136,10 +2249,29 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     let level0 = copy.base;
     let mips = level0 + u32::from(d.MipLevels);
     let first = crate::resource::read_from(&layout, held_from.unwrap_or(first)).max(level0).min(mips - 1);
+    // The views and where the next texture starts: for `=2`'s read, and for
+    // the census of what a pick of a texture made level by level reads.
+    #[cfg(feature = "diagnostics")]
+    let census = on_demand && held_census() && PICKING.get().is_some();
+    #[cfg(not(feature = "diagnostics"))]
+    let census = false;
+    let judged = ((held_from.is_some() && stage_held_read()) || census).then(|| judgement_of(memory, &layout));
     // With `VICTORY_STAGE_HELD=1` the memory is still read and hashed whole,
     // so that a level the title streams in is found as before; only the
-    // levels from `first` on are kept and copied.
-    let read = layout.bytes_from(if held_from.is_some() { level0 } else { first }) as usize;
+    // levels from `first` on are kept and copied. With `=2` it is read up to
+    // the levels its views may show ([`read_level_of`]), and always up to
+    // `first`'s end: every level kept lies there.
+    let read_level = match judged {
+        Some(judged) if held_from.is_some() && stage_held_read() => {
+            read_level_of(&layout, judged).min(first).max(level0)
+        }
+        _ => 0,
+    };
+    let read = layout.bytes_from(match held_from {
+        Some(_) if read_level != 0 => read_level,
+        Some(_) => level0,
+        None => first,
+    }) as usize;
     let count = if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D {
         mips - first
     } else {
@@ -2184,6 +2316,10 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         }
     };
     tracing::debug!(?desc, total, "texture contents uploaded from title memory");
+    #[cfg(feature = "diagnostics")]
+    if census && let Some(judged) = judged {
+        note_span_split(&layout, judged);
+    }
     STAGED[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     STAGED[1].fetch_add(total, std::sync::atomic::Ordering::Relaxed);
     let s = Arc::new(Staging {
@@ -2215,6 +2351,8 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
         judged: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
         waiting: std::sync::atomic::AtomicU64::new(0),
         short: std::sync::atomic::AtomicU32::new(NOT_SHORT),
+        read_level,
+        read_short: std::sync::atomic::AtomicU32::new(NOT_SHORT),
         exact: std::sync::atomic::AtomicBool::new(BAKING.get()),
     });
     let replaced = map.insert(resource as usize, s.clone());
@@ -2224,8 +2362,75 @@ fn staging(resource: This, copy: &crate::resource::HostTexture, first: u32) -> O
     }) {
         STAGE_HELD[1].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+    #[cfg(feature = "diagnostics")]
+    if replaced.as_ref().is_some_and(|old| {
+        old.serial == s.serial && old.read_short.load(std::sync::atomic::Ordering::Relaxed) != NOT_SHORT
+    }) {
+        STAGE_HELD[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
     drop(replaced);
     Some(s)
+}
+
+#[cfg(test)]
+mod read_level_tests {
+    use super::read_level_of;
+
+    /// The console layout of a 1024x1024 BC7 texture with 11 levels (the
+    /// description `cold_texture_costs` uses).
+    fn layout() -> victory_formats::texture::Layout {
+        let desc = [3u32, 0, 0, 0, 1024, 0, 1024, 0xb_0001, 98, 1, 0, 0x105, 0, 0];
+        // SAFETY: 56 bytes in the description's layout.
+        let desc = unsafe { desc.as_ptr().cast::<crate::resource::ResourceDesc>().read_unaligned() };
+        crate::resource::texture_layout(&desc).unwrap().planes[0].layout.clone()
+    }
+
+    /// `VICTORY_STAGE_HELD=2`'s read has every level `held_levels_of` could
+    /// hold, for every first level a view shows and every place a neighbour
+    /// can start at; and it is shorter than the span where views start at a
+    /// smaller level or a neighbour sits where the large levels would be.
+    #[test]
+    fn the_read_has_every_level_that_can_be_held() {
+        let layout = layout();
+        let mips = layout.mips.len();
+        assert!(mips > 3 && layout.slices == 1, "{mips} levels, {} slices", layout.slices);
+        let tail = (layout.first_tail_mip as usize).min(mips);
+        let last = (tail as u32).min(mips as u32 - 1);
+        // A level's end as `held_levels_of` takes it.
+        let end = |level: usize| if level == 0 { layout.slice_size } else { layout.mips[level - 1].offset };
+        let mut limits = vec![0, 1, layout.alignment, layout.size, u64::MAX];
+        for level in 0..tail {
+            limits.extend([end(level) - 1, end(level), end(level) + 1]);
+        }
+        for first in 0..=mips as u64 + 1 {
+            for &limit in &limits {
+                let level = read_level_of(&layout, [first, limit]);
+                assert!(level <= last, "first {first}, limit {limit}: read from {level}");
+                for held in 0..tail {
+                    if held as u64 >= first && end(held) <= limit {
+                        assert!(
+                            held as u32 >= level,
+                            "first {first}, limit {limit}: level {held} can be held, the read is from {level}"
+                        );
+                    }
+                }
+                // The levels of the first block are held together: always read.
+                if tail < mips {
+                    assert!(layout.bytes_from(level) >= layout.alignment.min(layout.slice_size));
+                }
+            }
+        }
+        // No view says, no neighbour: the whole span, as with `=1`.
+        assert_eq!(read_level_of(&layout, [0, u64::MAX]), 0);
+        // Viewed from level 3: a small part of the span.
+        assert_eq!(read_level_of(&layout, [3, u64::MAX]), last.min(3));
+        assert!(layout.bytes_from(read_level_of(&layout, [3, u64::MAX])) < layout.size / 4);
+        // A neighbour where levels 0 and 1 would be: from level 2, whatever
+        // smaller level the views start at.
+        assert_eq!(read_level_of(&layout, [0, end(2)]), last.min(2));
+        assert_eq!(read_level_of(&layout, [1, end(2)]), last.min(2));
+        assert_eq!(read_level_of(&layout, [4, end(2)]), last.min(4));
+    }
 }
 
 #[cfg(test)]

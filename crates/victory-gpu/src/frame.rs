@@ -337,8 +337,9 @@ pub(crate) mod hitch {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    /// How many counts [`counts`] reads.
-    const N: usize = 19;
+    /// How many counts [`counts`] reads: 19, then the 16 parts of the
+    /// preparing (`crate::host::hitch_split`).
+    const N: usize = 35;
 
     struct State {
         /// When the process began.
@@ -402,6 +403,7 @@ pub(crate) mod hitch {
         c[9] = crate::draw::dropped_now();
         c[10..18].copy_from_slice(&crate::queue::hitch_counts());
         c[18] = crate::list::thin::d5_longest();
+        c[19..35].copy_from_slice(&crate::host::hitch_split());
         c
     }
 
@@ -463,7 +465,7 @@ pub(crate) mod hitch {
         s.taking = false;
         s.base = now;
         let Some((frame, at, ms)) = s.waiting.take() else { return };
-        let spent = std::mem::take(&mut s.carried);
+        let spent = std::mem::replace(&mut s.carried, [0; N]);
         drop(state);
         if ms > over {
             line(frame, at, ms, &spent);
@@ -491,15 +493,21 @@ pub(crate) mod hitch {
             room,
             drains,
             longest,
+            split @ ..,
         ] = *spent;
         let us = |n: u64| n as f64 / 1e3;
+        let ns = |i: usize| split[i] as f64 / 1e6;
         tracing::warn!(
             "a hitch (VICTORY_HITCH_LOG_MS): frame {frame} began {ms:.1} ms after the one before, at {at:.2} s; in those ms the \
              submitting thread {:.1} ms preparing (copies {:.1} ms, textures {:.1} ms), {:.1} on the GPU, {:.1} copying back; \
              the heap pass {:.1} ms, its textures {:.1} ms, {uploaded} uploaded ({:.1} MB); {dropped} draws dropped without a \
              host pipeline, {} being made now; the line's thread worked {:.1} ms, stood {:.1} at an empty line, {:.1} at lists \
              still being translated, {:.1} at fence or memory-value waits, took {:.1} unfolding, the longest translation of a \
-             list {:.1} ms; threads of the title waited {:.1} ms at presents, {:.1} for room in the line, {:.1} in drains",
+             list {:.1} ms; threads of the title waited {:.1} ms at presents, {:.1} for room in the line, {:.1} in drains; \
+             the preparing by part: asking the write watch {:.1} (finding what to ask {:.1}), title bytes under flights' writes \
+             {:.1}, the lists' steps {:.1} (refreshes {:.1}, copies and fills {:.1}), snapshots {:.1}, for the card's memory {:.1}, \
+             sending {:.1}, at the end {:.1}; ahead of it the submission lock {:.1}, planning steps done on the card {:.1}, \
+             flights {:.1}, the heaps' records and the sweep {:.1}",
             us(preparing),
             us(copies),
             us(textures),
@@ -517,7 +525,21 @@ pub(crate) mod hitch {
             us(longest),
             us(presents),
             us(room),
-            us(drains)
+            us(drains),
+            ns(0),
+            ns(8),
+            ns(1),
+            ns(2),
+            ns(6),
+            ns(7),
+            ns(3),
+            ns(4),
+            ns(5),
+            ns(15),
+            ns(11),
+            ns(12),
+            ns(13),
+            ns(14)
         );
     }
 }

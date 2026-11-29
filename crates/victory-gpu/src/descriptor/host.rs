@@ -356,10 +356,35 @@ pub(crate) fn flash_slots() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_FLASH_SLOTS").is_some_and(|v| v == "1"))
 }
 
+#[cfg(feature = "diagnostics")]
+thread_local! {
+    /// Diagnostics, [`flash_slots`]: the path of the upload that the next
+    /// slot to go to a stand-in on this thread waits for, named by the
+    /// caller of [`HostHeap::texture_slot_show_after`] or
+    /// [`HostHeap::texture_slot_show_ahead`] and taken by
+    /// [`HostHeap::show_later`] ("": not named).
+    static PATH: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// Names the path of the upload that the next slot to go to a stand-in on
+/// this thread waits for ([`PATH`]; nothing without `VICTORY_FLASH_SLOTS=1`).
+#[cfg(feature = "diagnostics")]
+pub(crate) fn stand_in_path(path: &'static str) {
+    if flash_slots() {
+        PATH.set(path);
+    }
+}
+
+/// Slots that went to a stand-in since the start, by the path of the upload
+/// they waited for ([`stand_in_path`]).
+#[cfg(feature = "diagnostics")]
+static BY_PATH: Mutex<std::collections::BTreeMap<&'static str, u64>> = Mutex::new(std::collections::BTreeMap::new());
+
 /// A slot that went to a stand-in ([`flash_slots`]): the frame token
 /// (`crate::frame::current`), the slot, the kin of old and new, both
-/// described, and whether the stand-in is the neutral texture (else a null
-/// view, which reads as zeros).
+/// described, whether the stand-in is the neutral texture (else a null
+/// view, which reads as zeros), and the path of the upload it waits for
+/// ([`stand_in_path`]).
 #[cfg(feature = "diagnostics")]
 struct Went {
     token: u64,
@@ -368,6 +393,7 @@ struct Went {
     old: String,
     new: String,
     neutral: bool,
+    path: &'static str,
 }
 
 #[cfg(feature = "diagnostics")]
@@ -414,7 +440,9 @@ fn describe(view: &View) -> String {
 }
 
 #[cfg(feature = "diagnostics")]
-fn went(index: u32, kin: Option<Kin>, old: Option<&View>, new: &View, neutral: bool) {
+fn went(index: u32, kin: Option<Kin>, old: Option<&View>, new: &View, neutral: bool, path: &'static str) {
+    let path = if path.is_empty() { "not named" } else { path };
+    *BY_PATH.lock().unwrap_or_else(|e| e.into_inner()).entry(path).or_insert(0) += 1;
     let entry = Went {
         token: crate::frame::current(),
         index,
@@ -422,6 +450,7 @@ fn went(index: u32, kin: Option<Kin>, old: Option<&View>, new: &View, neutral: b
         old: old.map_or_else(|| "nothing".to_owned(), describe),
         new: describe(new),
         neutral,
+        path,
     };
     let mut went = WENT.lock().unwrap_or_else(|e| e.into_inner());
     went.push_back(entry);
@@ -437,18 +466,23 @@ pub(crate) fn flash_slots_dump(token: u64, frame: u64) {
     if !flash_slots() {
         return;
     }
+    let since = BY_PATH.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let went = WENT.lock().unwrap_or_else(|e| e.into_inner());
     let near: Vec<&Went> = went.iter().filter(|w| w.token + 2 >= token && w.token <= token + 1).collect();
     let mut by_kin = std::collections::BTreeMap::new();
+    let mut by_path = std::collections::BTreeMap::new();
     for w in &near {
         *by_kin.entry(format!("{:?}/{}", w.kin, if w.neutral { "neutral" } else { "null" })).or_insert(0u32) += 1;
+        *by_path.entry(w.path).or_insert(0u32) += 1;
     }
     tracing::warn!(
-        "flash slots (VICTORY_FLASH_SLOTS): around the flash at presented frame {frame} (token {token}), {} slots went to a stand-in in tokens {}..={}: {:?}",
+        "flash slots (VICTORY_FLASH_SLOTS): around the flash at presented frame {frame} (token {token}), {} slots went to a stand-in in tokens {}..={}: {:?}; by the path of the upload they wait for: {:?}; since the start, by path: {:?}",
         near.len(),
         token.saturating_sub(2),
         token + 1,
-        by_kin
+        by_kin,
+        by_path,
+        since
     );
     drop(went);
     {
@@ -461,15 +495,36 @@ pub(crate) fn flash_slots_dump(token: u64, frame: u64) {
     }
     let went = WENT.lock().unwrap_or_else(|e| e.into_inner());
     let near: Vec<&Went> = went.iter().filter(|w| w.token + 2 >= token && w.token <= token + 1).collect();
-    for w in near.iter().take(120) {
+    // Alike slots once each, with their count, tokens and first slot (the
+    // cell shot's 372 were one texture), then a few one by one.
+    let mut alike: std::collections::BTreeMap<String, (u32, u64, u64, u32)> = std::collections::BTreeMap::new();
+    for w in &near {
+        let what = format!(
+            "{:?} -> {} via {}: old {} | new {}",
+            w.kin,
+            if w.neutral { "neutral" } else { "null (zeros)" },
+            w.path,
+            w.old,
+            w.new
+        );
+        let entry = alike.entry(what).or_insert((0, w.token, w.token, w.index));
+        entry.0 += 1;
+        entry.1 = entry.1.min(w.token);
+        entry.2 = entry.2.max(w.token);
+    }
+    for (what, (n, from, to, first)) in alike.iter().take(80) {
+        tracing::warn!("flash slots: {n} in tokens {from}..={to} (the first slot {first}) {what}");
+    }
+    for w in near.iter().take(40) {
         tracing::warn!(
-            "flash slots: token {} slot {} {:?} -> {}: old {} | new {}",
+            "flash slots: token {} slot {} {:?} -> {}: old {} | new {} | via {}",
             w.token,
             w.index,
             w.kin,
             if w.neutral { "neutral" } else { "null (zeros)" },
             w.old,
-            w.new
+            w.new,
+            w.path
         );
     }
 }
@@ -2408,6 +2463,8 @@ impl HostHeap {
     /// is shown. False: it shows it, or there is none.
     fn show_later(&self, index: u32, handle: u64) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
+        #[cfg(feature = "diagnostics")]
+        let path = PATH.take();
         let key = record_key(handle);
         let view = view_at(key as u32, (key >> 32) as u32);
         let (true, Some(view)) = (key != 0, view) else {
@@ -2439,7 +2496,7 @@ impl HostHeap {
                 LATE[3].fetch_add(u64::from(kept.is_some()), Relaxed);
                 #[cfg(feature = "diagnostics")]
                 if flash_slots() {
-                    went(index, old.as_ref().map(|old| kin(old, &view)), old.as_ref(), &view, kept.is_some());
+                    went(index, old.as_ref().map(|old| kin(old, &view)), old.as_ref(), &view, kept.is_some(), path);
                 }
                 self.keep(index, kept);
             }
@@ -2477,6 +2534,8 @@ impl HostHeap {
             && crate::resource::host_resource(resource as crate::object::This).is_some_and(crate::pool::fresh)
             && !crate::texture::ahead::there(resource as crate::object::This)
         {
+            #[cfg(feature = "diagnostics")]
+            stand_in_path("table: a draw reads it through its table");
             return self.texture_slot_show_after(list, index, handle);
         }
         self.mirror(index, handle, true);

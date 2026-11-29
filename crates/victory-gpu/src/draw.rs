@@ -3259,6 +3259,8 @@ impl State {
                     // Its bytes are in, or on the way there in a list before.
                     if late && texture.is_some_and(crate::pool::fresh) && !crate::texture::ahead::there(resource) {
                         if let Some(handle) = heap.handle(index) {
+                            #[cfg(feature = "diagnostics")]
+                            crate::descriptor::host::stand_in_path("same: its bytes on their way in an earlier list");
                             host.texture_slot_show_after(list, index, handle);
                         }
                     } else {
@@ -3283,10 +3285,28 @@ impl State {
             } else {
                 None
             };
+            // Diagnostics (`VICTORY_FLASH_SLOTS=1`): why a slot shown late
+            // waits for this list's upload instead, for the flash-slots dump
+            // (asked only then: `pool::fresh` is not free).
+            #[cfg(feature = "diagnostics")]
+            let list_why = if ahead.is_some() || !late || !crate::descriptor::host::flash_slots() {
+                ""
+            } else if tabled {
+                "list: read through a table (it has a staging buffer)"
+            } else if !texture.is_some_and(crate::pool::fresh) {
+                "list: its host copy was made more than a second ago"
+            } else {
+                crate::texture::ahead::why()
+            };
             if let Some(ahead) = &ahead {
                 use crate::texture::ahead::Taken;
                 let (Taken::New(job) | Taken::Known(job)) = ahead;
                 if let Some(handle) = heap.handle(index) {
+                    #[cfg(feature = "diagnostics")]
+                    crate::descriptor::host::stand_in_path(match ahead {
+                        Taken::New(_) => "ahead: a job of its own",
+                        Taken::Known(_) => "ahead: a job already on its way",
+                    });
                     host.texture_slot_show_ahead(job, index, handle);
                 }
                 if let Taken::New(job) = ahead {
@@ -3327,6 +3347,8 @@ impl State {
                 host.texture_slot_flip(list, index, handle);
             }
             if late && let Some(handle) = heap.handle(index) {
+                #[cfg(feature = "diagnostics")]
+                crate::descriptor::host::stand_in_path(list_why);
                 host.texture_slot_show_after(list, index, handle);
             }
             #[cfg(feature = "diagnostics")]

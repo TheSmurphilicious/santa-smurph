@@ -969,15 +969,31 @@ fn log_memory() {
         );
     }
     {
-        let [n, bytes, zeros, found, remade, tiled_n, tiled_bytes, other_n, other_bytes] =
-            crate::texture::on_demand_memory();
+        let [
+            n,
+            bytes,
+            zeros,
+            found,
+            remade,
+            tiled_n,
+            tiled_bytes,
+            other_n,
+            other_bytes,
+            spans,
+            unviewed,
+            past,
+            remade_read,
+        ] = crate::texture::on_demand_memory();
         if n != 0 || found != 0 || tiled_n != 0 || other_n != 0 {
             tracing::info!(
-                "STAGE-HELD (VICTORY_STAGE_HELD=1 stages the held levels only, VICTORY_HELD_LEVELS_TILED=1 keeps the others from the first level viewed; =0 only counts): staging buffers of textures made level by level: {n} alive {} MB, {} MB of them levels not held at their last detiling (zeros); since the start: {found} detilings found a level held that their buffer did not have, {remade} buffers made anew for one; uploads of textures picked by index: {tiled_n} made level by level reading {} MB, {other_n} others reading {} MB",
+                "STAGE-HELD (VICTORY_STAGE_HELD=1 stages the held levels only, =2 also reads only the levels views may show, VICTORY_HELD_LEVELS_TILED=1 keeps the others from the first level viewed; =0 only counts): staging buffers of textures made level by level: {n} alive {} MB, {} MB of them levels not held at their last detiling (zeros); since the start: {found} detilings found a level held that their buffer did not have, {remade} buffers made anew for one, {remade_read} for a larger read (=2); uploads of textures picked by index: {tiled_n} made level by level reading {} MB, {other_n} others reading {} MB; the spans of the ones made level by level {} MB, {} MB of them levels no view shows, {} MB levels a view shows past the next texture's start (=2 reads neither)",
                 bytes >> 20,
                 zeros >> 20,
                 tiled_bytes >> 20,
                 other_bytes >> 20,
+                spans >> 20,
+                unviewed >> 20,
+                past >> 20,
             );
         }
     }

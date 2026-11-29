@@ -924,6 +924,16 @@ pub(crate) fn hitch_counts() -> [u64; 5] {
         .map(|n| n.load(Ordering::Relaxed))
 }
 
+/// For the hitch line (`crate::frame::hitch`), as they are now: the parts
+/// of the submitting thread's preparing ([`SPLIT`], nanoseconds; place 10 a
+/// count), so that a hitch whose preparing is neither copies nor textures
+/// says where it went. The frame-rate line takes them back to 0 with the
+/// others, inside the hitch line's `taking`.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn hitch_split() -> [u64; 16] {
+    SPLIT.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
 /// Host buffers made since the start, as (count, bytes): in the upload heap
 /// (staging, list scratch), shared with the processor (host copies of title
 /// memory) and the graphics card's own (indirect arguments, twins' copies).

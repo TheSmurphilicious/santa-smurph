@@ -138,7 +138,10 @@ rem title holds instead of its whole chain with zeros; a placed texture not made
 rem first level its views show (a replaced copy is kept until the views that showed it have moved). Late save at 150 s: private
 rem memory -6 GB, card -5 GB; intro bench: hitches about halved (130 -> 63, 189 -> 92); a 600-s walk soak clean. Over a long
 rem session the card still fills up to its keep line. Off: VICTORY_STAGE_HELD=0 VICTORY_HELD_LEVELS_TILED=0
-if not defined VICTORY_STAGE_HELD set "VICTORY_STAGE_HELD=1"
+rem 2026-11-29: STAGE_HELD=2 (a28e566): a tiled texture is read, hashed and uploaded only up to the levels its views may
+rem show. Two bench pairs (hitch time beyond 36 ms 4.74 -> 4.36 s and 3.2 -> 2.5 s, bake submissions 0.41 -> 0.24 s), a late-save
+rem pair (44 -> 38 hitches), flash check clean. =1 is the 2026-11-28 form: VICTORY_STAGE_HELD=1
+if not defined VICTORY_STAGE_HELD set "VICTORY_STAGE_HELD=2"
 if not defined VICTORY_HELD_LEVELS_TILED set "VICTORY_HELD_LEVELS_TILED=1"
 rem 2026-11-29: the rings of render target and depth views that every recording thread takes from hold 65536 slots instead of
 rem 1024: at 1024 they went round every ~0.2 s in town, so a thread held up that long bound a view another thread had written

@@ -46,6 +46,32 @@ pub(crate) fn on() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_UPLOAD_AHEAD").is_some_and(|v| v != "0"))
 }
 
+#[cfg(feature = "diagnostics")]
+thread_local! {
+    /// Diagnostics, `VICTORY_FLASH_SLOTS=1`: why the last [`take`] on this
+    /// thread gave `None` ("": it did not), for the flash-slots dump's path
+    /// of a slot that waits for its list's upload instead.
+    static WHY: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+/// Diagnostics: takes why the last [`take`] on this thread gave `None`.
+#[cfg(feature = "diagnostics")]
+pub(crate) fn why() -> &'static str {
+    match WHY.take() {
+        "" => "list: not taken ahead (no reason noted)",
+        why => why,
+    }
+}
+
+/// Notes why [`take`] gives `None` (diagnostics, `VICTORY_FLASH_SLOTS=1`;
+/// else nothing).
+fn not_taken(_why: &'static str) {
+    #[cfg(feature = "diagnostics")]
+    if crate::descriptor::host::flash_slots() {
+        WHY.set(_why);
+    }
+}
+
 /// An upload on its way.
 pub(crate) struct Job {
     staging: Arc<Staging>,
@@ -96,19 +122,36 @@ static STATS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 /// Takes the first upload of `resource`'s levels from `first` on, `there` of
 /// whose bytes are mapped (`u64::MAX`: not known). `None`: the list's.
 pub(crate) fn take(resource: This, first: u32, there: u64) -> Option<Taken> {
-    if on() { claim(resource, first, there) } else { None }
+    not_taken("");
+    if on() {
+        claim(resource, first, there)
+    } else {
+        not_taken("list: VICTORY_UPLOAD_AHEAD is off");
+        None
+    }
 }
 
 fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
-    workers()?;
-    let turned_down = || {
+    if workers().is_none() {
+        not_taken("list: no copy queue for uploads ahead");
+        return None;
+    }
+    let turned_down = |why: &'static str| {
         STATS[4].fetch_add(1, Relaxed);
+        not_taken(why);
         None
     };
-    let copy = crate::resource::host_copy(resource)?;
+    let Some(copy) = crate::resource::host_copy(resource) else {
+        not_taken("list: no host copy to take");
+        return None;
+    };
     if copy.ahead.load(Relaxed) == PENDING {
         let way = ON_THEIR_WAY.lock().unwrap_or_else(|e| e.into_inner());
-        return way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
+        let known = way.iter().find(|(serial, _)| *serial == copy.serial).map(|(_, job)| Taken::Known(job.clone()));
+        if known.is_none() {
+            not_taken("list: its upload ahead had just landed");
+        }
+        return known;
     }
     let most = if crate::residency::limited_host_ram() { 32 << 20 } else { MOST };
     if !crate::residency::allow_staging_growth(false)
@@ -122,19 +165,20 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         || super::host_wrote(resource as usize)
         || crate::resource::alias_of(resource).is_some()
     {
-        return turned_down();
+        return turned_down(turned_down_why(resource, &copy, most));
     }
     if copy.ahead.compare_exchange(NONE, PENDING, Relaxed, Relaxed).is_err() {
-        return turned_down();
+        return turned_down("list: turned down, an upload was asked for before");
     }
     super::PICKING.set(Some(there));
     let staging = super::staging(resource, &copy, first);
     super::PICKING.set(None);
+    let why = staging_why(staging.as_deref());
     let Some(staging) = staging.filter(|s| {
         !s.on_demand && s.first == s.level0 && !s.uploaded.load(Relaxed) && s.once.load(Relaxed)
     }) else {
         copy.ahead.store(LISTED, Relaxed);
-        return turned_down();
+        return turned_down(why);
     };
     if super::no_wait() && super::fill_unlocked() {
         staging.expected.store(if there == u64::MAX { super::mapped_bytes(staging.memory, staging.read) } else { there }, Relaxed);
@@ -147,6 +191,56 @@ fn claim(resource: This, first: u32, there: u64) -> Option<Taken> {
         IN_FLIGHT.store(way.len(), std::sync::atomic::Ordering::Release);
     }
     Some(Taken::New(job))
+}
+
+/// Diagnostics, `VICTORY_FLASH_SLOTS=1`: which of [`claim`]'s reasons
+/// turned `copy` down, asked again (the first that holds now); else "".
+fn turned_down_why(_resource: This, _copy: &HostTexture, _most: u64) -> &'static str {
+    #[cfg(feature = "diagnostics")]
+    if crate::descriptor::host::flash_slots() {
+        let (resource, copy) = (_resource, _copy);
+        return if !crate::residency::allow_staging_growth(false) {
+            "list: turned down, no staging growth now (commit reserve)"
+        } else if BYTES.load(Relaxed) >= _most {
+            "list: turned down, too many bytes on their way ahead"
+        } else if copy.flags() & 0x7 != 0 {
+            "list: turned down, a target, depth or unordered texture"
+        } else if copy.state.load(Relaxed) != 0 {
+            "list: turned down, not in the common state"
+        } else if copy.grown.load(Relaxed) {
+            "list: turned down, a grown copy"
+        } else if copy.tiled.is_some() {
+            "list: turned down, made level by level"
+        } else if copy.holds.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+            "list: turned down, its copy holds an upload"
+        } else if !crate::pool::fresh(&copy.texture) {
+            "list: turned down, not made in the last second"
+        } else if super::host_wrote(resource as usize) {
+            "list: turned down, the host wrote it"
+        } else if crate::resource::alias_of(resource).is_some() {
+            "list: turned down, an alias"
+        } else {
+            "list: turned down (the reason had gone when asked again)"
+        };
+    }
+    ""
+}
+
+/// Diagnostics, `VICTORY_FLASH_SLOTS=1`: why [`claim`] does not take the
+/// staging buffer it was given; else "".
+fn staging_why(_staging: Option<&Staging>) -> &'static str {
+    #[cfg(feature = "diagnostics")]
+    if crate::descriptor::host::flash_slots() {
+        return match _staging {
+            None => "list: turned down, no staging buffer to be had",
+            Some(s) if s.on_demand => "list: turned down, staged level by level",
+            Some(s) if s.first != s.level0 => "list: turned down, its views start past level 0",
+            Some(s) if s.uploaded.load(Relaxed) => "list: turned down, already uploaded",
+            Some(s) if !s.once.load(Relaxed) => "list: turned down, not read once (VICTORY_TEXTURE_ONCE=0)",
+            Some(_) => "list: turned down, its staging changed meanwhile",
+        };
+    }
+    ""
 }
 
 /// Sends a job of [`take`] on its way.
@@ -325,6 +419,18 @@ fn finish(jobs: Vec<Arc<Job>>) {
     }
     for job in &jobs {
         let us = job.asked.elapsed().as_micros() as u64;
+        // Diagnostics, `VICTORY_FLASH_SLOTS=1`: a slow one is noted for the
+        // flash-slots dump (its slots showed a stand-in meanwhile).
+        #[cfg(feature = "diagnostics")]
+        if us >= 4000 {
+            let (at, kb, batch) = (job.staging.memory as usize, job.staging.read >> 10, jobs.len());
+            crate::descriptor::host::flash_note(move || {
+                format!(
+                    "an upload ahead was there {:.1} ms after the asking: title memory {at:#x}, {kb} KB read, one of {batch} in its submission",
+                    us as f64 / 1e3
+                )
+            });
+        }
         let n = STATS[0].fetch_add(1, Relaxed) + 1;
         let bytes = STATS[1].fetch_add(job.staging.read as u64, Relaxed) + job.staging.read as u64;
         let all = STATS[2].fetch_add(us, Relaxed) + us;
