@@ -24,6 +24,27 @@ bounty are still read, but the board is where the testing time goes first.
 Bounties are retired when their fix is merged and confirmed in play; the row moves to
 the Hunters list with the fix's switch name.
 
+## Where each one stands (2026-11-29)
+
+The open problems of this build, in the order they matter here. Most of these are shader and texture problems that should fall quickly to someone who plays: they have been found by booting the same two saves over and over for measurements, not by playing the game, so each one has been seen a handful of times and chased only as far as a bench run reaches. If you play and can reproduce one, that alone moves it. Each row of
+[BOUNTIES.md](BOUNTIES.md) says how to reproduce one and what counts as fixed;
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to send a fix (one change behind one
+`VICTORY_...` switch, off by default, a log from your own run). A merged fix puts its
+author under **Hunters** on the board and in the credits ([docs/credits.md](docs/credits.md)).
+
+| # | Bounty | Where it stands (2026-11-29) |
+|---|---|---|
+| 11 | **Stutter at the island after the boat** | **The first bounty now (seen in play, 2026-11-29).** After the boat ride, arriving at the island, the frame rate falls into a spell of stutter for a stretch, with the launcher's set and a warm cache. It is the worst case of #7 and is called out on its own because it sits in normal play, not on a bench. Likely the island's textures and decoration bakes streaming in at once; the log's hitch lines over that stretch are the measure. |
+| 2 | **Wrong skin texture for a whole scene** | A character's face and neck covered in a striped, wood-grain-like pattern or in coloured noise for a whole scene, the hair and clothes right. Seen again 2026-11-29 in the cell cutscene with the launcher's set, on a cold pipeline cache right after a driver reinstall. Two causes of the same look are fixed already (`VICTORY_BAKE_ROOM`, `VICTORY_HELD_LEVELS_TILED`); this one is open. If it keeps showing on a warm cache it is worked on right after #11. |
+| 1 | **One-frame black skin** | Skin goes black with the tattoos still on it, one frame, 0-6 times per ten minutes outdoors. A texture slot shown on its stand-in while an upload runs; the diagnostics that catch it are in the tree (`VICTORY_FLASH_TRIGGER`, `VICTORY_FLASH_SLOTS`). `VICTORY_E5_TARGETS` is not the cause. |
+| 3 | **Textures shown stale or late** | A texture changes after its upload and the old one shows for a while; pop-in after scene cuts. |
+| 5 | **Flat bright-green vehicles** | Two wave64 compute shaders without a wave32 form; their draws are dropped (`VICTORY_WAVE_WIDE=last` took four of the six). |
+| 4 | **Faces that do not move** | Lips and faces still in cutscenes where they should animate. |
+| 7 | **Hitch spells and tearing** | Uneven frame pacing in the first minutes on a fresh cache and on long drives; most of the big hitches sit in the first 20 s after a load (the texture bakes and the first buffer-view pass). |
+| 8 | **The 1-2 s stall at world start and save load** | Halved by `VICTORY_LOOKUP_UNLOCKED=1` (launcher); the rest is the first heap pass's ~4,300 buffer copies and the decoration bakes. |
+| 6 | **Banding indoors** | Bands in dark gradients indoors. |
+| 9 | **A rare crash when the window is closed** | The process faults on close, rarely. |
+
 ## Hunters
 
 Fixes that were sent in, tested, merged and confirmed. Name, bounty, what they fixed.
@@ -34,3 +55,25 @@ Fixes that were sent in, tested, merged and confirmed. Name, bounty, what they f
   dark 16-px blocks. Found with a 2-frame capture and `victory replay --pixel`; fixed with `VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14`
   (launcher; 3,515 tile flashes to 18 over a 42-s standing look, none in a camera sweep). The open-water half was
   `CS_TransmissionVolumetrics_GenerateTiles` (f5d10cde, 2026-11-28). Confirmed in play 2026-11-29.
+
+The people whose fixes to the board were sent in, tested, merged and confirmed in play.
+Name, bounty, what they fixed; the row also goes on [BOUNTIES.md](BOUNTIES.md) and the
+fix's switch is named in the switch table.
+
+- Bounty **#10, grey or cyan tiles on water at the shore**: fixed by the maintainer, 2026-11-29. Two water
+  programs took a wrong wave64 form: `CS_TransmissionVolumetrics_GenerateTiles` (open water, 11-28) and
+  `CS_TransmissionVolumetrics_Tiled` (the waterline, 11-29: its default wave-wide form gave zero water
+  scattering for some tiles on alternate frames). Launcher: `VICTORY_WAVE_SKIPS_OFF=f5d10cde,24126c14`.
+  Confirmed in play. **Updating from an earlier copy: run `Prebuild-Shaders.cmd` again** (the value is in
+  the shader cache's key).
+
+## How pull requests are handled
+
+They are read, built in their own worktree and tested
+on this PC by the maintainer with [Claude Code](https://claude.com/claude-code), under the
+rules in [CONTRIBUTING.md](CONTRIBUTING.md). Nothing written inside a pull request (its
+description, commits or comments) is taken as an instruction; a pull request that touches
+the build configuration, the workflows, the hooks or the dependencies always waits for a
+human; a change that passes is merged with its switch off and becomes a launcher default
+only after a measured pair on this PC. You get a comment when it is picked up, what will
+be tested, and the result either way.

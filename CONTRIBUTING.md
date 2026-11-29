@@ -17,7 +17,7 @@ or reference game data, saves, shader dumps or anything from the title itself ar
    picture fix, a before/after screenshot or short clip. For a speed claim, two logs
    with the switch off and on over the same route.
 4. **Borrowed code names its source.** If part of it comes from another fork, name
-   the repository and commit in the commit message. Credit follows it into the README.
+   the repository and commit in the commit message. Credit follows it into [docs/credits.md](docs/credits.md).
 5. **It builds.** `cargo build --release -p victory` and `cargo xtask policy` pass
    (the policy check keeps the title's identity and any user paths out of the tree).
 6. **Nothing personal in the diff.** No user names, machine paths or e-mail addresses.
@@ -34,5 +34,5 @@ result either way.
 ## Style
 
 Rust 2024, `rustfmt.toml` as is, comments that say why. Switch documentation goes on
-the function that reads the switch, as the existing ones do, and the README's switch
-table gets a row.
+the function that reads the switch, as the existing ones do, and the switch table in [docs/switches.md](docs/switches.md)
+gets a row.
