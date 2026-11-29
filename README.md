@@ -21,6 +21,14 @@ author under **Hunters** on the board and in the README's credits.
 | 6 | **Banding indoors** | Bands in dark gradients indoors. |
 | 9 | **A rare crash when the window is closed** | The process faults on close, rarely. |
 
+## Hunters
+
+The people whose fixes to the board were sent in, tested, merged and confirmed in play.
+Name, bounty, what they fixed; the row also goes on [BOUNTIES.md](BOUNTIES.md) and the
+fix's switch is named in the switch table.
+
+- (none yet: the board is new)
+
 **How pull requests are handled.** They are read, built in their own worktree and tested
 on this PC by the maintainer with [Claude Code](https://claude.com/claude-code), under the
 rules in [CONTRIBUTING.md](CONTRIBUTING.md). Nothing written inside a pull request (its
