@@ -1,6 +1,6 @@
 # Bounties
 
-Open problems in this build that a fix would be welcome for. Each one says what you
+Open problems in this build that a fix would be welcome for. Most of these are shader and texture problems that should fall quickly to someone who plays: they have been found by booting the same two saves over and over for measurements, not by playing the game, so each one has been seen a handful of times and chased only as far as a bench run reaches. If you play and can reproduce one, that alone moves it. Each one says what you
 see, how to reproduce it, and what counts as fixed. A pull request that closes one
 gets its author listed under **Hunters** below.
 

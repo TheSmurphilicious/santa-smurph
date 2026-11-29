@@ -2,7 +2,7 @@
 
 ## Bounties
 
-The open problems of this build, in the order they matter here. Each row of
+The open problems of this build, in the order they matter here. Most of these are shader and texture problems that should fall quickly to someone who plays: they have been found by booting the same two saves over and over for measurements, not by playing the game, so each one has been seen a handful of times and chased only as far as a bench run reaches. If you play and can reproduce one, that alone moves it. Each row of
 [BOUNTIES.md](BOUNTIES.md) says how to reproduce one and what counts as fixed;
 [CONTRIBUTING.md](CONTRIBUTING.md) says how to send a fix (one change behind one
 `VICTORY_...` switch, off by default, a log from your own run). A merged fix puts its
