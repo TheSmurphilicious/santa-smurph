@@ -1,5 +1,7 @@
 ## Quick start: how to run it
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/smurphilicious)
+
 There is no ready-made download: you build the program, build the title's shaders
 once, and start the title through the launcher `Play-Victory.cmd`. The first session
 runs rough while the pipelines are made (step 5); after a short "soak" it settles.
@@ -523,9 +525,3 @@ in [docs/asset-policy.md](docs/asset-policy.md).
 
 GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not
 covered is named in [docs/asset-policy.md](docs/asset-policy.md).
-
-## Support
-
-If this project helps you, you can buy me a coffee:
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/smurphilicious)
