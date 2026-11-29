@@ -198,6 +198,28 @@ fn bake_exact() -> bool {
     *ON.get_or_init(|| std::env::var_os("VICTORY_BAKE_EXACT").is_none_or(|v| v != "0"))
 }
 
+/// `VICTORY_BAKE_ONCE_A_FRAME=1` (ours; read once; unset = as before): of the
+/// title's decoration bakes in one frame, only the first settles the GPU for
+/// slots still flipping and runs the pass over the textures picked by index;
+/// a later bake of that frame flushes only the stand-ins waiting in lists not
+/// yet submitted (their synchronous uploads, as before). In combat the title
+/// bakes ~4 times in a slow frame, and each bake settled ~4 times and ran the
+/// pass again (~21 ms a bake; settles sit in half of the frames over 100 ms,
+/// turns 4-5). The cost: a later bake of a frame may still sample the
+/// stand-in of a texture whose upload landed after that frame's first bake.
+fn bake_once_a_frame() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("VICTORY_BAKE_ONCE_A_FRAME").is_some_and(|v| v == "1");
+        if on {
+            tracing::info!(
+                "decoration bakes after the first of a frame skip the GPU settle and the texture pass (VICTORY_BAKE_ONCE_A_FRAME=1)"
+            );
+        }
+        on
+    })
+}
+
 /// Whether a texture found changed with nothing to tell of it is looked at
 /// again in the next frame (`VICTORY_RECHECK_SOON=0`: after four, as
 /// before).
@@ -290,6 +312,24 @@ static BAKE_UPLOAD: std::sync::Mutex<Option<BakeList>> = std::sync::Mutex::new(N
 struct BakeSync {
     publish: Vec<(u32, u64, u64)>,
     keep: Vec<std::sync::Arc<crate::resource::HostTexture>>,
+}
+
+/// What one flush before a decoration bake did with the slots waiting on
+/// stand-ins: how many waited; promoted to their texture, and of those
+/// uploaded from title memory just now; left on the stand-in because their
+/// title memory is not mapped, or because the upload was deferred or
+/// refused; gone (the slot holds another view now); and whether the GPU was
+/// settled first. Logged for every bake in diagnostics builds (bounty #2).
+#[derive(Default)]
+#[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
+struct BakeFlush {
+    pending: usize,
+    promoted: usize,
+    uploaded: usize,
+    unmapped: usize,
+    failed: usize,
+    gone: usize,
+    settled: bool,
 }
 
 /// The pixel shaders of the title's decoration bake (the title:
@@ -2440,12 +2480,16 @@ impl State {
     /// stand-in (`VICTORY_SHOW_AFTER=1` / `shows_other`) have finished
     /// uploading and flipped to their real descriptors before a one-shot
     /// decoration bake draw samples them.
+    /// `no_settle` (`VICTORY_BAKE_ONCE_A_FRAME=1`, a bake after the first of
+    /// its frame): no GPU settle; only the flips already safe are taken.
     fn flush_for_bake(
         &self,
         list: &HostList,
         host: &crate::descriptor::host::HostHeap,
         mut sync: Option<&mut BakeSync>,
-    ) {
+        no_settle: bool,
+    ) -> BakeFlush {
+        let mut out = BakeFlush::default();
         static RESCUED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
         let drained = {
             let _step = crate::list::thin::steps::step(crate::list::thin::steps::BAKE_SETTLE);
@@ -2454,7 +2498,7 @@ impl State {
         let mut settled = false;
         let mut flipped = 0usize;
         for _ in 0..4 {
-            let need_settle = host.needs_gpu_settle_for_bake();
+            let need_settle = !no_settle && host.needs_gpu_settle_for_bake();
             if need_settle {
                 settled = true;
                 {
@@ -2482,12 +2526,15 @@ impl State {
                 user_data: 0,
                 slot: 0,
             };
+            out.pending = pending.len();
             for item in pending {
                 let (origin, index, handle, key) = (item.origin, item.index(), item.handle(), item.key());
                 if !host.slot_still_at(handle, key) {
+                    out.gone += 1;
                     continue;
                 }
                 let Some(view) = crate::descriptor::view(handle) else {
+                    out.gone += 1;
                     continue;
                 };
                 if let View::Placed(_, resource, desc) = &view {
@@ -2495,6 +2542,7 @@ impl State {
                     let len = crate::resource::placed_bytes(resource).unwrap_or(1);
                     if crate::texture::mapped_bytes(address as *const u8, len as usize) == 0 {
                         host.restore_pending_list_flip(item);
+                        out.unmapped += 1;
                         continue;
                     }
                 }
@@ -2524,8 +2572,10 @@ impl State {
                             }
                             if failed {
                                 host.restore_pending_list_flip(item);
+                                out.failed += 1;
                                 continue;
                             }
+                            out.uploaded += 1;
                         }
                     }
                 }
@@ -2554,6 +2604,9 @@ impl State {
                 );
             }
         }
+        out.promoted = promoted;
+        out.settled = settled;
+        out
     }
 
     /// Whether a graphics draw is a one-shot texture compositor / decoration
@@ -2661,9 +2714,16 @@ impl State {
                 // passes never run at once.
                 let alone = crate::host::aside::listed_on().then(|| PASS_ALONE.lock().unwrap_or_else(|e| e.into_inner()));
                 crate::texture::BAKING.set(exact);
-                self.flush_for_bake(bake_list, host, Some(&mut sync));
+                // `VICTORY_BAKE_ONCE_A_FRAME=1`: a later bake of this frame
+                // neither settles the GPU nor runs the pass again.
+                static BAKE_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
+                let first_bake = BAKE_FRAME.swap(frame, Ordering::Relaxed) != frame;
+                let again = bake_once_a_frame() && !first_bake;
+                #[cfg_attr(not(feature = "diagnostics"), allow(unused_variables))]
+                let flushed = self.flush_for_bake(bake_list, host, Some(&mut sync), again);
                 let left = bake_ms.saturating_sub(BAKED_MS.load(Ordering::Relaxed));
                 let run_pass = left > 0
+                    && !again
                     && (first
                         || !exact
                         || {
@@ -2718,11 +2778,52 @@ impl State {
                     format!("bake draw served: exact {exact}, pass run {run_pass}, served {served}, budget left {left} ms, {} ms spent", began.elapsed().as_millis())
                 });
                 BAKED_MS.fetch_add(began.elapsed().as_millis() as u64, Ordering::Relaxed);
+                // Bounty #2 (a face garbled for a whole scene, in some runs and
+                // not others): every bake, what its flush left on stand-ins and
+                // why, what it uploaded just now, and what the pass did.
+                #[cfg(feature = "diagnostics")]
+                {
+                    static BAKES: AtomicU64 = AtomicU64::new(0);
+                    let n = BAKES.fetch_add(1, Ordering::Relaxed) + 1;
+                    let [queued, due, waiting, part, oldest] =
+                        HEAP_TEXTURES_QUEUE.each_ref().map(|c| c.load(Ordering::Relaxed));
+                    let targets: Vec<String> = self
+                        .targets
+                        .iter()
+                        .map(|&t| match crate::resource::texture_kind(t as This) {
+                            Some((w, h, f)) => format!("{w}x{h}f{f}"),
+                            None => "?".to_owned(),
+                        })
+                        .collect();
+                    tracing::info!(
+                        frame,
+                        bake = n,
+                        first_of_frame = first_bake,
+                        targets = %targets.join(" "),
+                        waiting_on_stand_ins = flushed.pending,
+                        promoted = flushed.promoted,
+                        uploaded_just_now = flushed.uploaded,
+                        left_memory_unmapped = flushed.unmapped,
+                        left_upload_deferred_or_refused = flushed.failed,
+                        slots_gone = flushed.gone,
+                        settled = flushed.settled,
+                        pass_run = run_pass,
+                        pass_served = served,
+                        budget_left_ms = left,
+                        queued_at_pass = queued,
+                        due_at_pass = due,
+                        waiting_for_memory = waiting,
+                        uploaded_in_part = part,
+                        oldest_due_frames = oldest,
+                        ms = began.elapsed().as_millis() as u64,
+                        "decoration bake: stand-ins left and why (diagnostics, every bake)"
+                    );
+                }
                 return;
             }
             // Fallback when no host GPU list can be created (e.g. headless tests).
             crate::texture::BAKING.set(exact);
-            self.flush_for_bake(list, host, None);
+            let _ = self.flush_for_bake(list, host, None, false);
             crate::texture::BAKING.set(false);
             let left = bake_ms.saturating_sub(BAKED_MS.load(Ordering::Relaxed));
             if left == 0 {
