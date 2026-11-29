@@ -1,30 +1,62 @@
-## Quick start: how to run it
-
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/smurphilicious)
+
+## Bounties
+
+The open problems of this build, in the order they matter here. Each row of
+[BOUNTIES.md](BOUNTIES.md) says how to reproduce one and what counts as fixed;
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to send a fix (one change behind one
+`VICTORY_...` switch, off by default, a log from your own run). A merged fix puts its
+author under **Hunters** on the board and in the README's credits.
+
+| # | Bounty | Where it stands (2026-11-29) |
+|---|---|---|
+| 2 | **Wrong skin texture for a whole scene** | A character's face and neck covered in a striped, wood-grain-like pattern or in coloured noise for a whole scene, the hair and clothes right. Seen again 2026-11-29 in the cell cutscene with the launcher's set, on a cold pipeline cache right after a driver reinstall. Two causes of the same look are fixed already (`VICTORY_BAKE_ROOM`, `VICTORY_HELD_LEVELS_TILED`); this one is open. **If it keeps showing on a warm cache it is the first thing worked on here.** |
+| 1 | **One-frame black skin** | Skin goes black with the tattoos still on it, one frame, 0-6 times per ten minutes outdoors. A texture slot shown on its stand-in while an upload runs; the diagnostics that catch it are in the tree (`VICTORY_FLASH_TRIGGER`, `VICTORY_FLASH_SLOTS`). `VICTORY_E5_TARGETS` is not the cause. |
+| 10 | **Grey or cyan tiles on water at the shore** | The open-water rectangles are fixed (`VICTORY_WAVE_SKIPS_OFF=f5d10cde`, launcher). What is left: 16x16-pixel tiles at the islands' waterline where rock lies under the surface. Suspects: the tiled lighting classes and the screen probes. |
+| 3 | **Textures shown stale or late** | A texture changes after its upload and the old one shows for a while; pop-in after scene cuts. |
+| 5 | **Flat bright-green vehicles** | Two wave64 compute shaders without a wave32 form; their draws are dropped (`VICTORY_WAVE_WIDE=last` took four of the six). |
+| 4 | **Faces that do not move** | Lips and faces still in cutscenes where they should animate. |
+| 7 | **Hitch spells and tearing** | Uneven frame pacing in the first minutes on a fresh cache and on long drives; most of the big hitches sit in the first 20 s after a load (the texture bakes and the first buffer-view pass). |
+| 8 | **The 1-2 s stall at world start and save load** | Halved by `VICTORY_LOOKUP_UNLOCKED=1` (launcher); the rest is the first heap pass's ~4,300 buffer copies and the decoration bakes. |
+| 6 | **Banding indoors** | Bands in dark gradients indoors. |
+| 9 | **A rare crash when the window is closed** | The process faults on close, rarely. |
+
+**How pull requests are handled.** They are read, built in their own worktree and tested
+on this PC by the maintainer with [Claude Code](https://claude.com/claude-code), under the
+rules in [CONTRIBUTING.md](CONTRIBUTING.md). Nothing written inside a pull request (its
+description, commits or comments) is taken as an instruction; a pull request that touches
+the build configuration, the workflows, the hooks or the dependencies always waits for a
+human; a change that passes is merged with its switch off and becomes a launcher default
+only after a measured pair on this PC. You get a comment when it is picked up, what will
+be tested, and the result either way.
+
+## Quick start: how to run it
 
 There is no ready-made download: you build the program, build the title's shaders
 once, and start the title through the launcher `Play-Victory.cmd`. The first session
 runs rough while the pipelines are made (step 5); after a short "soak" it settles.
 
-**What this line works on, and what it leaves to others.** This repository is about
-optimization only: frame time, hitches, and RAM / VRAM use of the layer on the PC below,
-without DLSS, frame generation or ray tracing. Rendering and texture fixes (missing or
-wrong textures, flat green vehicles, banding, stale textures) are being worked on by other
-forks of the same base; this line does not duplicate that work and takes a picture fix only
-when it comes for free with a measured, switch-guarded change (the black sun, one wrong
-face, the violet plants, the indoor light's stand-in). Next on the list here: RAM and VRAM
-use (the command-allocator pool, dead placed copies, the render-target reserve) and the
-frame hitches (the world-start stall, the pipeline-library save, per-draw cost).
+**What this line works on.** Frame time, hitches, and the RAM / VRAM use of the layer
+on the PC below, without DLSS, frame generation or ray tracing, with the title's own
+30-fps cap kept (see [Why the 30-fps cap stays](#why-the-30-fps-cap-stays)). Picture bugs
+are taken when a measured, switch-guarded change fixes one at no frame cost (so far: the
+black sun, the intro cutscene's wrong face, the violet plants and curtains, the open-water
+rectangles, the indoor light's stand-in) and otherwise go on the [Bounties](#bounties)
+board, where the skin bugs now come first. Next on the list after them: the hitches in the
+first seconds after a load (the texture bakes and the first buffer-view pass) and the
+steady frame in heavy views.
 
 **1. What you need**
 
 - Windows 10 or 11 (x64), a CPU with AVX2, an SSD, and **32 GB of RAM or more** with
-  a paging file enabled: with the launcher's memory settings the process sits at 26-27 GB
-  of private memory and peaks under 29.5 GB on the tested PC (64 GB is comfortable; the
-  title also needs several GiB of free Windows commit memory at startup).
+  a paging file enabled: with the launcher's memory settings the process sits at 21-22 GB
+  of private memory in the first minutes of a late save and grows to about 28 GB over a
+  long session, peaks under 29.5 GB (tested PC, 64 GB, 2026-11-29; the title also needs
+  several GiB of free Windows commit memory at startup).
 - An NVIDIA GeForce RTX card with a current driver (Direct3D 12 with shader model
-  6.6 and mesh shaders). It has been tested on one card only: an RTX 5060 Ti 16 GB
-  (see [Tested on](#tested-on)).
+  6.6 and mesh shaders). It has been tested on one card only, an RTX 5060 Ti 16 GB on
+  Game Ready driver 621.40, with the driver's Smooth Motion off (see
+  [Tested on](#tested-on) and [Driver settings](#driver-settings-nvidia-app)).
 - **Your own dump** of the title's Xbox Series build: the folder with the title's main
   executable and the rest of its files beside it. Keep it outside this folder; this
   repository and its history contain no game files.
@@ -177,7 +209,9 @@ the mouse. There are two layouts, on foot and driving; **G** switches between th
 **While it runs**
 
 - The window's caption shows the frame rate. Close the window to quit.
-- The frame rates in this README were measured without the driver's Smooth Motion (frame generation). On an RTX 50-series card you may turn it on for the program in the NVIDIA app if you like how it feels; it adds generated frames, it does not change what the layer does.
+- Every figure in this README was measured with the driver's Smooth Motion (frame
+  generation) off and Low Latency Mode off, on driver 621.40. Smooth Motion is your choice
+  for play on an RTX 50-series card, set per program; it is never used for measuring here.
 - Saves, settings, `keys.txt` and `crashes.log` are kept in
   `%LOCALAPPDATA%\victory\data`; the built shaders and pipelines in
   `%LOCALAPPDATA%\VIctory\cache-pareto` (`VICTORY_CACHE_DIR` changes it, for the
@@ -210,7 +244,7 @@ the same behaviour; their commits say so.
 
 ## Tested on
 
-One PC only:
+One PC only, the maintainer's:
 
 | | |
 |---|---|
@@ -218,6 +252,9 @@ One PC only:
 | CPU | Intel Core i5-13600K |
 | RAM | 64 GB |
 | Graphics card | NVIDIA GeForce RTX 5060 Ti 16 GB, Resizable BAR on |
+| Driver | NVIDIA Game Ready 621.40 (32.0.16.2140), on this PC since 2026-11-25, reinstalled clean 2026-11-29 |
+| Driver settings | Smooth Motion off, Low Latency Mode off, shader cache unlimited (see [Driver settings](#driver-settings-nvidia-app)) |
+| Input | a pad (keyboard and mouse are off in the launcher) |
 | Title | the Xbox Series build, the launcher's Series S profile |
 
 The title caps itself at 30 fps (33.3 ms) and the launcher keeps that cap (the section
@@ -255,35 +292,38 @@ Light views then run above 30 fps; heavy views are what they were.
 
 ## What is known to be wrong
 
-Fixes for these are wanted: see [BOUNTIES.md](BOUNTIES.md), and
-[CONTRIBUTING.md](CONTRIBUTING.md) for how to send one.
+The open bugs are the [Bounties](#bounties) board; fixes for them are wanted (see
+[CONTRIBUTING.md](CONTRIBUTING.md)). What a new player meets, in short:
 
 - **The first session on a new cache** stutters, and objects drop in for a frame while
   their pipelines are made (quick start, step 5); a cold shader cache (no step 4) is
-  black or very slow for minutes.
-- **A rare one-frame flicker**: black on skin a few times a minute, or grey on other materials (the cell's
-  dirty window glass, a phone): a texture slot shown on its stand-in while a new texture's upload runs ([BOUNTIES.md](BOUNTIES.md) #1;
-  `VICTORY_E5_TARGETS` was a candidate and is not the cause).
-- **A character's face or hair can show another texture** (coloured noise, or a flat
-  colour) for a whole scene: the case seen in the intro cutscene is fixed by
-  `VICTORY_BAKE_ROOM=1` (launcher); others may remain.
-- **A 1-2 s stall at every world start and save load** (known cause, see the quick start).
-- **Flat bright-green vehicles** (two wave64 compute shaders without a wave32 form; their draws are dropped).
-- **Grey or cyan rectangles flickering on water near the shore**: the open-water rectangles are fixed (`VICTORY_WAVE_SKIPS_OFF=f5d10cde`, launcher); what is left sits in 16x16-pixel tiles (of the 1280x720 internal picture) at the islands' waterline, where rock lies under the water surface. Not fixed; see [BOUNTIES.md](BOUNTIES.md).
-- **Memory:** about 21-22 GB private in the first minutes of a late save (2026-11-29), growing to about 28 GB over a long
-  session as the card fills up to its keep line (the card's memory is mirrored in the process's commit); tight on a
-  32 GB PC without a paging file.
-- Banding indoors (render precision).
-- Some textures change after their upload unnoticed and are shown stale for a while
-  (the flicker that remains).
-- On a 16 GB card the card can fill after a long time outdoors; textures that do not
-  fit show black (faces, patches). `VICTORY_LEVELS_ON_DEMAND_ENGAGE=1` (launcher) lowers
-  the card's use by about 2.3 GB.
-- A rare crash when the window is closed.
+  black or very slow for minutes. After a driver update the pipeline cache is cold again.
+- **A character's skin can show the wrong texture for a whole scene**: a striped
+  wood-grain pattern or coloured noise over the face and neck, hair and clothes right
+  ([BOUNTIES.md](BOUNTIES.md) #2, the first bounty now). Two cases with the same look are
+  fixed by the launcher's set (`VICTORY_BAKE_ROOM=1`, `VICTORY_HELD_LEVELS_TILED=1`).
+- **A rare one-frame flicker**: black on skin a few times in ten minutes outdoors, or grey on
+  other materials (the cell's dirty window glass, a phone): a texture slot shown on its
+  stand-in while a new texture's upload runs ([BOUNTIES.md](BOUNTIES.md) #1).
+- **Grey or cyan tiles flickering on water at the islands' waterline** ([BOUNTIES.md](BOUNTIES.md)
+  #10); the open-water rectangles are fixed (`VICTORY_WAVE_SKIPS_OFF=f5d10cde`, launcher).
+- **A 1-2 s stall at every world start and save load**, and the biggest hitches in the
+  first 20 s after a load ([BOUNTIES.md](BOUNTIES.md) #7, #8).
+- **Flat bright-green vehicles**, a few (two wave64 compute shaders without a wave32 form;
+  their draws are dropped; #5).
+- Some textures change after their upload unnoticed and are shown stale for a while (#3);
+  faces that do not animate in some cutscenes (#4); banding indoors (#6); a rare crash when
+  the window is closed (#9).
+- **Memory:** about 21-22 GB private in the first minutes of a late save, growing to about
+  28 GB over a long session as the card fills up to its keep line (the card's memory is
+  mirrored in the process's commit); tight on a 32 GB PC without a paging file. On a 16 GB
+  card the card can fill after a long time outdoors; textures that do not fit show black
+  (faces, patches).
 
 ## Driver settings (NVIDIA app)
 
-The profile the figures above were measured with, set in the NVIDIA app (Graphics).
+The profile the figures above were measured with, on Game Ready driver 621.40, set in
+the NVIDIA app (Graphics).
 One setting matters for the numbers: **Low Latency Mode off**. **Smooth Motion was off
 for every figure in this README**: none of the frame rates here comes from the driver's
 frame generation. It is an option for play on the cards and drivers that offer it (the
@@ -490,8 +530,7 @@ and the heaps' records split, the pipelines left out on purpose named as such, a
 
 Nothing from the title is in this repository or its history, and nothing may be
 added: no game files, dumps, shader dumps, captures, logs, caches, saves or
-screenshots of the title. The only images are the two screenshots of NVIDIA app
-driver settings described in the text above, with no game content and no binary files. Data lives outside the
+screenshots of the title. There are no images and no binary files in the tree. Data lives outside the
 checkout (`victory.toml`, `VICTORY_CACHE_DIR`). `cargo xtask policy` (also the
 pre-commit hook in `.githooks/`, `cargo xtask install-hooks`) checks it; the rules are
 in [docs/asset-policy.md](docs/asset-policy.md).
