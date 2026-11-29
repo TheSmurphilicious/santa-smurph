@@ -124,6 +124,9 @@ rem A live hardware line at the top-left (for videos): your VICTORY_OVERLAY_TEXT
 rem machine, then fps/ms, RAM, VRAM, CPU and the layer's own GPU-busy estimate, see-through letters. Off: VICTORY_OVERLAY_STATS=0
 rem (VICTORY_OVERLAY_BOX=1 puts a black box behind the letters).
 if not defined VICTORY_OVERLAY_STATS set "VICTORY_OVERLAY_STATS=1"
+rem 2026-11-29: the overlay RAM figure is the working set (what the PC holds now), not the committed bytes, which carry the
+rem driver mirror of the card heaps and read 21-28 GB where 18-19 GB are in memory. As before: VICTORY_OVERLAY_RAM=commit
+if not defined VICTORY_OVERLAY_RAM set "VICTORY_OVERLAY_RAM=resident"
 rem 2026-11-28: a submission the card-steps plan refuses for a copy at its place waits only for the flights that declare that
 rem copy's own source and destination, then is planned again with its other fills on the card: the submit thread's landing waits
 rem in a walk into town 3.7-4.9 -> 0.2-0.4 ms a frame, bytes unchanged, flicker check and a 620-s soak clean. Off: VICTORY_PLACED_LANDED=0

@@ -430,17 +430,25 @@ fn processor_name() -> Option<String> {
     Some(String::from_utf16_lossy(&value[..end]))
 }
 
-/// This process's private bytes (committed).
+/// This process's memory for the RAM figure: its private bytes (committed,
+/// as before), or with `VICTORY_OVERLAY_RAM=resident` its working set, the
+/// bytes in the PC's memory right now (what the task manager's "Working
+/// set" column shows). The two differ by what the driver commits to mirror
+/// the card's heaps and by other committed memory that is not resident:
+/// 21-28 GB private against 18-19 GB resident over a long session on the
+/// tested PC (boots 020400 / 234523, 2026-11-29).
 fn process_private() -> u64 {
     use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    static RESIDENT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let resident = *RESIDENT.get_or_init(|| std::env::var_os("VICTORY_OVERLAY_RAM").is_some_and(|v| v == "resident"));
     let mut c = PROCESS_MEMORY_COUNTERS {
         cb: size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
         ..Default::default()
     };
     // SAFETY: our own process and a sized structure.
     unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut c, c.cb) };
-    c.PagefileUsage as u64
+    if resident { c.WorkingSetSize as u64 } else { c.PagefileUsage as u64 }
 }
 
 /// The PC's memory: percent in use, and all of it in bytes.

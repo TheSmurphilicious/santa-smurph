@@ -12163,6 +12163,9 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 /// card. The driver mirrors card memory into the process's commit (e9f7bf2):
 /// a boot with a ballast reads its private memory less the ballast. A test
 /// tool, never a launcher default.
+/// The bytes `take_ballast` holds (0: none).
+static BALLAST_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn take_ballast(device: &ID3D12Device) {
     static HELD: Mutex<Vec<ID3D12Heap>> = Mutex::new(Vec::new());
     static ONCE: std::sync::Once = std::sync::Once::new();
@@ -12194,6 +12197,7 @@ fn take_ballast(device: &ID3D12Device) {
                 }
             }
         }
+        BALLAST_BYTES.store((mb << 20) - left, Ordering::Relaxed);
         let pageable: Vec<Option<ID3D12Pageable>> = held.iter().map(|h| h.cast::<ID3D12Pageable>().ok()).collect();
         let priorities = vec![D3D12_RESIDENCY_PRIORITY_MAXIMUM; pageable.len()];
         let priority = device.cast::<ID3D12Device1>().and_then(|d| {
@@ -12235,6 +12239,24 @@ impl Host {
         // the first world frame in runs 179 to 185, and the memory line,
         // seconds later, was the first to show it. We reserve nothing
         // and make the swap chain once, at the start.)
+        // `VICTORY_CARD_BUDGET_MB=<n>` (unset or 0: the system's budget, as
+        // before): the budget reported is at most n MB, so that every rule
+        // that reads it (the texture room line, the spare blocks, the
+        // guards, the reserves) runs as on a card of that size. A test tool
+        // for small cards, with the ballast (VRAMplan 1b); never a default.
+        static CAP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        let cap = *CAP.get_or_init(|| {
+            std::env::var("VICTORY_CARD_BUDGET_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0) << 20
+        });
+        if cap != 0 {
+            // With a cap, the ballast (`take_ballast`) is the memory the
+            // simulated card does not have: it is taken off the use the
+            // rules see, so that a budget of n MB with a ballast reads as
+            // an n MB card holding our own memory alone. Without the cap
+            // the ballast counts as use, as before (it then only presses).
+            own.Budget = own.Budget.min(cap);
+            own.CurrentUsage = own.CurrentUsage.saturating_sub(BALLAST_BYTES.load(Ordering::Relaxed));
+        }
         static LAST: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
         let now = [own.Budget, own.CurrentUsage, shared.CurrentUsage];
         let last = [0, 1, 2].map(|i| LAST[i].swap(now[i], Ordering::Relaxed));

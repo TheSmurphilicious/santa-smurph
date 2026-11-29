@@ -2147,16 +2147,70 @@ pub(crate) fn targets_room_kept() -> u64 {
     targets_most().saturating_sub(targets_held())
 }
 
-/// `VICTORY_CARD_ROOM_FOR_TARGETS_MB` in bytes (3,072 MB unset).
+/// `VICTORY_CARD_ROOM_FOR_TARGETS_MB` in bytes (3,072 MB unset). With
+/// `VICTORY_RESERVES_BY_BUDGET=1` and no such setting, the reserve follows
+/// the card's budget instead ([`targets_most_for`]): on the 16 GB card
+/// about what it was, on an 8 GB card about half, where the flat 3,072 MB
+/// was the shortage itself (boots 022806 / 025204, 2026-11-29). Read once
+/// the budget is known; 3,072 MB until then.
 #[cfg(windows)]
 fn targets_most() -> u64 {
-    static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *MOST.get_or_init(|| {
+    use std::sync::atomic::Ordering::Relaxed;
+    static MOST: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    static BY_BUDGET: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let set = *MOST.get_or_init(|| {
         std::env::var("VICTORY_CARD_ROOM_FOR_TARGETS_MB")
             .ok()
             .and_then(|v| v.trim().parse::<u64>().ok())
-            .map_or(3072 << 20, |mb| mb.min(8192) << 20)
-    })
+            .map(|mb| mb.min(8192) << 20)
+    });
+    if let Some(most) = set {
+        return most;
+    }
+    if !reserves_by_budget() {
+        return TARGETS_MOST;
+    }
+    let known = BY_BUDGET.load(Relaxed);
+    if known != 0 {
+        return known;
+    }
+    match crate::host::host().and_then(|h| h.video_memory()) {
+        Some([budget, ..]) if budget != 0 => {
+            let most = targets_most_for(budget);
+            BY_BUDGET.store(most, Relaxed);
+            tracing::info!(
+                "the render-target reserve follows the card's budget (VICTORY_RESERVES_BY_BUDGET=1): {} MB of a {} MB budget",
+                most >> 20,
+                budget >> 20
+            );
+            most
+        }
+        _ => TARGETS_MOST,
+    }
+}
+
+/// The render-target reserve unset (3,072 MiB).
+#[cfg(any(windows, test))]
+const TARGETS_MOST: u64 = 3072 << 20;
+
+/// `VICTORY_RESERVES_BY_BUDGET=1`: the reserves that are fixed sizes today
+/// (the render-target reserve here, the pool's spare blocks in
+/// `crate::pool`) scale with the card's budget. Off unless set: as before.
+#[cfg(any(windows, test))]
+pub(crate) fn reserves_by_budget() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::switch::on("VICTORY_RESERVES_BY_BUDGET"))
+}
+
+/// The render-target reserve for a card of `budget` bytes with
+/// `VICTORY_RESERVES_BY_BUDGET=1`: a fifth of the budget, no less than
+/// [`TARGETS_FLOOR`] and no more than [`TARGETS_MOST`]. Measured on the
+/// late save: at 3,072 MB an 8 GB card refuses texture passes from 82 s
+/// (45 refusals, 416 passes made nothing); at 1,536 MB none in 100 s, the
+/// picture the same (2026-11-29).
+#[cfg(any(windows, test))]
+fn targets_most_for(budget: u64) -> u64 {
+    (budget / 5).clamp(TARGETS_FLOOR, TARGETS_MOST)
 }
 
 /// Every host texture's bytes less those of the copies the title fills:
@@ -2173,7 +2227,7 @@ const TARGETS_STEP: u64 = 64 << 20;
 /// What the targets must hold before their reserve may settle (768 MiB):
 /// 210-652 MB before the world, 1.0-1.3 GB in it. Settling before the world
 /// would give the world-load texture burst its targets' room (run 193).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const TARGETS_FLOOR: u64 = 768 << 20;
 /// What the settled reserve keeps beyond what the targets hold (256 MiB).
 #[cfg(any(windows, test))]
@@ -4406,6 +4460,16 @@ pub(crate) fn test_buffer(width: u64) -> This {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn target_reserve_follows_the_budget() {
+        // The 16 GB card: about today's 3,072 MB; 8 GB: half; a tiny card: the floor.
+        assert_eq!(super::targets_most_for(15_282 << 20), (15_282 << 20) / 5);
+        assert!((3_000 << 20..3_072 << 20).contains(&super::targets_most_for(15_282 << 20)));
+        assert_eq!(super::targets_most_for(8_192 << 20), (8_192 << 20) / 5);
+        assert_eq!(super::targets_most_for(2_048 << 20), super::TARGETS_FLOOR);
+        assert_eq!(super::targets_most_for(64 << 30), super::TARGETS_MOST);
+    }
+
     use super::*;
 
     #[test]

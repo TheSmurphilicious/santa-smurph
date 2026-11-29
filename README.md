@@ -65,6 +65,10 @@ steady frame in heavy views.
   6.6 and mesh shaders). It has been tested on one card only, an RTX 5060 Ti 16 GB on
   Game Ready driver 621.40, with the driver's Smooth Motion off (see
   [Tested on](#tested-on) and [Driver settings](#driver-settings-nvidia-app)).
+- **A card with less than 16 GB:** set `VICTORY_RESERVES_BY_BUDGET=1` before the launcher. It scales the two
+  reserves that are fixed sizes for a 16 GB card to your card's budget; without it a simulated 8 GB card refused
+  texture uploads from 82 s and showed a glitched face. Simulated only so far (`VICTORY_CARD_BUDGET_MB`,
+  `VICTORY_CARD_BALLAST_MB`); a report from a real 8 or 12 GB card is wanted.
 - **Your own dump** of the title's Xbox Series build: the folder with the title's main
   executable and the rest of its files beside it. Keep it outside this folder; this
   repository and its history contain no game files.
@@ -123,6 +127,7 @@ gains were measured separately and do not simply add up):
 | `VICTORY_AUDIO_STOP_ON_CLOSE=1` | a close from the taskbar ends the title like the window's close button | no audio after the window | `=0` |
 | `VICTORY_OVERLAY_TEXT=<text>` | a line of your own text at the top-left of the picture, for screenshots; off unless you set it | - | unset |
 | `VICTORY_OVERLAY_STATS=1` | a live hardware line at the top-left: your overlay text (or the CPU, card and RAM read from the machine), then fps/ms, RAM, VRAM, CPU and the layer's GPU-busy estimate; see-through letters (`VICTORY_OVERLAY_BOX=1` for a black box) | one small draw a frame, repainted twice a second | `=0` |
+| `VICTORY_OVERLAY_RAM=resident` | the overlay's RAM figure is the process's working set, the bytes the PC holds right now (the task manager's Working set column); unset it is the committed private bytes, which include the driver's mirror of the card's heaps and read higher than what is in memory | 18-19 GB shown over a long session where the committed figure read 21-28 GB | unset |
 | `VICTORY_SHARED_ALLOCATORS=1` | one pool of ~50 command allocators for the host lists instead of one per list (3,500-4,000 kept at their high-water mark) | private memory -1.4 to -1.9 GB steady and peak; a 620-s soak clean | `=0` |
 | `VICTORY_COMPARE_CUT=1`, `VICTORY_PIPELINE_CATCH=1`, `VICTORY_PAGE_NUMBERS_REUSE=1` | insurance: a 32 MB+ CPU compare scans its first thread's share; a panicking pipeline build is refused instead of stalling its draws every frame; physical page numbers are reused before they pass the title's 21 bits (~124 GiB of allocations in one run) | none measured (none acted in the check boots) | `=0` each |
 | `VICTORY_PLACED_LANDED=1` | a submission refused for a copy at its place waits only for the flights that declare that copy's own source and destination, then its other fills go to the card | the submit thread's landing waits in town 3.7-4.9 -> 0.2-0.4 ms a frame; no byte changes (probe: 0 differences in 2,451 fills); flicker check and a 620-s soak clean | `=0` |
@@ -460,6 +465,9 @@ are in [docs/findings-5060ti.md](docs/findings-5060ti.md) and in each switch's c
 | `VICTORY_HITCH_LOG_MS=<n>` | off | - | diagnostics builds: one line per frame longer than n ms with what it was spent on |
 | `VICTORY_SHARED_ALLOCATORS=1` (`VICTORY_ALLOCATOR_SLOT_LISTS`, 256 recordings before a slot is retired; `VICTORY_ALLOCATOR_SPARE`, 16 reset slots kept) | launcher (2026-11-28) | -1.4 to -1.9 GB private steady and peak (two pairs), 620-s soak clean | a pool of ~50 command allocators leased per submission; the saving is in the process heap, where the per-list allocators lived |
 | `VICTORY_OVERLAY_STATS=1` (`VICTORY_OVERLAY_BOX=1`) | launcher (2026-11-28) | - | the live hardware line: fps/ms, RAM, VRAM, CPU, the layer's GPU-busy estimate; see-through letters, or a black box |
+| `VICTORY_OVERLAY_RAM=resident` | launcher (2026-11-29) | - | the RAM figure = the working set instead of the committed private bytes (the committed figure carries the driver's mirror of the card's heaps: 21-28 GB where 18-19 GB are in memory) |
+| `VICTORY_RESERVES_BY_BUDGET=1` | off | on a simulated 8 GB card the flat reserves made the texture queue refuse from 82 s (45 refusals, 416 passes made nothing, a face glitch); with the reserves at an 8 GB card's size none in 100 s and the picture the same (2026-11-29) | the render-target reserve becomes a fifth of the card's budget (768..3,072 MB: 16 GB 3,056 as today, 8 GB 1,638) and the pool's empty spare blocks at most a twentieth of the budget (16 GB 11, 8 GB 6); for cards under 16 GB |
+| `VICTORY_CARD_BUDGET_MB=<n>`, `VICTORY_CARD_BALLAST_MB=<n>` | off (test tools) | - | a smaller card simulated on this one: the budget the rules see is at most n MB, and n MB of the card's memory is taken and held unused (with the cap, the ballast comes off the use the rules see) |
 | `VICTORY_COMPARE_CUT=1`, `VICTORY_PIPELINE_CATCH=1`, `VICTORY_PAGE_NUMBERS_REUSE=1` | launcher (2026-11-28) | none (insurance; ideas from kelvaroq/fxceless #1407, fxceless #1353, avatarmanz #316, written anew) | a 32 MB+ CPU compare no longer skips its first thread's share; a panicking pipeline build is refused; physical page numbers reused before the title's 21 bits run out |
 | `VICTORY_PLACED_SWEEP=1` (`_MS`) | off | card -0.2 GB, peak private -1.6 GB in a town walk (safe; small) | host copies of placed textures whose title memory the title gave up are let go after 30 s (the 2026-11-27 "crash" was a lock taken twice, fixed) |
 | `VICTORY_PLACED_DIRECT=1`, `VICTORY_PLACED_FORWARD=1` | off: HARMFUL | the title crashed within 2 min in both A/Bs | constant views given this frame's bytes instead of the one-frame-late snapshot the title depends on; left in the tree as a record |

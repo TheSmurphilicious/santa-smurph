@@ -139,9 +139,23 @@ fn staging_cap_own() -> bool {
 
 fn spares(memory: Option<[u64; 4]>, keep: bool) -> usize {
     match memory {
-        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => spare_kept(),
+        Some([budget, used, ..]) if keep && u128::from(used) * 100 < u128::from(budget) * 85 => {
+            spare_kept_for(budget, spare_kept(), crate::resource::reserves_by_budget())
+        }
         _ => SPARE,
     }
+}
+
+/// The empty blocks kept on a card of `budget` bytes: `kept` as before, or
+/// with `VICTORY_RESERVES_BY_BUDGET=1` (`by_budget`) no more than a
+/// twentieth of the budget in blocks (16 GB: 11, 8 GB: 6), and never under
+/// [`SPARE`]. The spares cost the card and the process's commit alike.
+fn spare_kept_for(budget: u64, kept: usize, by_budget: bool) -> usize {
+    if !by_budget {
+        return kept;
+    }
+    let share = usize::try_from(budget / 20 / BLOCK).unwrap_or(usize::MAX);
+    kept.min(share).max(SPARE)
 }
 
 /// Empty texture blocks kept while the card has room: `VICTORY_POOL_SPARE`
@@ -1292,6 +1306,15 @@ mod tests {
         assert!(!r.whole(1024));
         r.give(100, 28);
         assert!(r.whole(1024));
+    }
+
+    #[test]
+    fn spare_blocks_follow_the_budget() {
+        assert_eq!(spare_kept_for(15_282 << 20, 16, false), 16);
+        assert_eq!(spare_kept_for(15_282 << 20, 16, true), 11);
+        assert_eq!(spare_kept_for(8_192 << 20, 16, true), 6);
+        assert_eq!(spare_kept_for(8_192 << 20, 4, true), 4);
+        assert_eq!(spare_kept_for(128 << 20, 16, true), SPARE);
     }
 
     #[test]
